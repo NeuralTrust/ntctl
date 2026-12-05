@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -77,6 +78,48 @@ func looksRandom(v []byte) bool {
 	return bytes.ContainsAny(v, "0123456789") && bytes.ContainsAny(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 }
 
+// minPEMLine is the shortest line of a private key's base64 body masked on
+// its own. A full body line is 64 characters; only a key's short last line
+// is left to the whole-value and whole-body masks.
+const minPEMLine = 16
+
+// pemKeyMaterial returns what of a Secret value holding a PEM private key
+// must be masked wherever it appears, whatever the key name (tls.key, ca.key):
+// the value itself, its base64 encoding (as in a kubeconfig's
+// client-key-data), each private key's base64 body joined on one line, and
+// each body line. The text redaction already removes a whole BEGIN … END
+// block; this also catches a key echoed without those lines, re-wrapped or
+// encoded. Certificates in the same value stay visible: they are public and
+// support needs them. It returns nil for a value with no private key.
+func pemKeyMaterial(v []byte) [][]byte {
+	if !bytes.Contains(v, []byte("PRIVATE KEY-----")) {
+		return nil
+	}
+	out := [][]byte{v, []byte(base64.StdEncoding.EncodeToString(v))}
+	var body []byte
+	inKey := false
+	for _, line := range bytes.Split(v, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		switch {
+		case bytes.HasPrefix(line, []byte("-----BEGIN ")):
+			inKey = bytes.HasSuffix(line, []byte("PRIVATE KEY-----"))
+			body = nil
+		case bytes.HasPrefix(line, []byte("-----END ")):
+			if inKey && len(body) >= minPEMLine {
+				out = append(out, body)
+			}
+			inKey = false
+		case inKey && !bytes.Contains(line, []byte(":")):
+			// Lines with a colon are PEM headers (Proc-Type, DEK-Info).
+			body = append(body, line...)
+			if len(line) >= minPEMLine {
+				out = append(out, append([]byte(nil), line...))
+			}
+		}
+	}
+	return out
+}
+
 type writer struct {
 	tw      *tar.Writer
 	now     time.Time
@@ -106,7 +149,9 @@ func Write(ctx context.Context, w io.Writer, in Input) (*Summary, error) {
 			keys := make([]string, 0, len(s.Data))
 			for k, v := range s.Data {
 				keys = append(keys, k)
-				if len(v) >= minSecretLen && (redact.SensitiveKey(k) || looksRandom(v)) {
+				if pk := pemKeyMaterial(v); pk != nil {
+					bw.known = append(bw.known, pk...)
+				} else if len(v) >= minSecretLen && (redact.SensitiveKey(k) || looksRandom(v)) {
 					bw.known = append(bw.known, v)
 				}
 			}
@@ -438,6 +483,7 @@ func readme(in Input) string {
 		b.WriteString("- " + r + "\n")
 	}
 	b.WriteString("- Any text equal to a value stored in a Secret of the namespace, wherever it appears, when the value is under one of the key names above or looks random (20 characters or more, letters and digits, no dots, colons or slashes).\n")
+	b.WriteString("- Any PEM private key stored in a Secret of the namespace (such as tls.key or ca.key), whatever its key name, wherever it appears: whole, base64-encoded, or as the lines of its body without the BEGIN and END lines.\n")
 	b.WriteString("\nRemoved values read " + redact.Mask + ". Check the files before sending the bundle.\n")
 	return b.String()
 }

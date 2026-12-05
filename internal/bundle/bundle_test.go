@@ -5,7 +5,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +112,117 @@ func TestNoSecretLeaks(t *testing.T) {
 	// A plain user name stored in a Secret must not be masked everywhere.
 	if !strings.Contains(files["resources/deployments.yaml"], "namespace: neuraltrust") {
 		t.Error("the namespace name was masked because it equals a non-secret Secret value")
+	}
+}
+
+// genTLS returns a PEM certificate and its PEM private key, generated for the
+// test so no real key material is ever checked in.
+func genTLS(t *testing.T) (certPEM, keyPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test.example.com"},
+		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(0, 0).Add(time.Hour)}
+	cert, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+// pemBody returns the base64 body lines of a PEM block, without the BEGIN
+// and END lines.
+func pemBody(p []byte) []string {
+	var out []string
+	for _, l := range strings.Split(strings.TrimSpace(string(p)), "\n") {
+		if !strings.HasPrefix(l, "-----") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// TestPEMKeysNeverLeak stores generated keys under key names that are not
+// sensitive (tls.key, ca.key) and echoes them where the text redaction alone
+// cannot see them: base64-encoded, without the BEGIN and END lines, and as a
+// single re-wrapped line. No part of the key may reach the bundle; the
+// certificate, which is public, stays.
+func TestPEMKeysNeverLeak(t *testing.T) {
+	certPEM, keyPEM := genTLS(t)
+	_, caKeyPEM := genTLS(t)
+	body := pemBody(keyPEM)
+	caBody := pemBody(caKeyPEM)
+	cs := fake.NewClientset(
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "console-tls", Namespace: ns}, Type: corev1.SecretTypeTLS,
+			Data: map[string][]byte{"tls.crt": certPEM, "tls.key": keyPEM}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "internal-ca", Namespace: ns},
+			Data: map[string][]byte{"ca.crt": certPEM, "ca.key": caKeyPEM}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "echoes", Namespace: ns}, Data: map[string]string{
+			"client-key-data": base64.StdEncoding.EncodeToString(keyPEM),
+			"key-body":        strings.Join(body, "\n"),
+			"key-one-line":    strings.Join(caBody, ""),
+			"ca.crt":          string(certPEM),
+		}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "proxy", Namespace: ns}, Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Env: []corev1.EnvVar{
+				{Name: "TLS_KEY_LINE", Value: body[0]},
+			}}}}},
+		}},
+	)
+	var buf bytes.Buffer
+	if _, err := Write(context.Background(), &buf, Input{
+		Clientset: cs, Namespace: ns, Release: "neuraltrust-platform", Now: time.Unix(0, 0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	files := untar(t, &buf)
+	for name, got := range files {
+		for _, l := range append(append([]string{}, body...), caBody...) {
+			// The last body line of a P-256 key is long enough to be masked on
+			// its own; anything shorter is covered by the whole-body masks.
+			if len(l) >= minPEMLine && strings.Contains(got, l) {
+				t.Errorf("%s leaks a private key line %q:\n%s", name, l, got)
+			}
+		}
+		if strings.Contains(got, base64.StdEncoding.EncodeToString(keyPEM)[:40]) {
+			t.Errorf("%s leaks the base64-encoded private key:\n%s", name, got)
+		}
+	}
+	// The certificate is public and support needs it to diagnose TLS.
+	if certLine := pemBody(certPEM)[0]; !strings.Contains(files["resources/configmaps.yaml"], certLine) {
+		t.Errorf("the certificate was masked:\n%s", files["resources/configmaps.yaml"])
+	}
+	if !strings.Contains(files["secrets.yaml"], "tls.key") {
+		t.Errorf("secrets.yaml should still list the key names:\n%s", files["secrets.yaml"])
+	}
+}
+
+func TestPEMKeyMaterial(t *testing.T) {
+	certPEM, keyPEM := genTLS(t)
+	if got := pemKeyMaterial(certPEM); got != nil {
+		t.Errorf("a certificate alone has no key material, got %d values", len(got))
+	}
+	if got := pemKeyMaterial([]byte("not a key")); got != nil {
+		t.Errorf("plain text has no key material, got %d values", len(got))
+	}
+	got := pemKeyMaterial(append(append([]byte{}, certPEM...), keyPEM...))
+	joined := string(bytes.Join(got, []byte("\x00")))
+	for _, l := range pemBody(certPEM) {
+		for _, v := range got {
+			if string(v) == l {
+				t.Errorf("a certificate line in a combined value was masked on its own: %q", l)
+			}
+		}
+	}
+	if !strings.Contains(joined, strings.Join(pemBody(keyPEM), "")) {
+		t.Error("the joined key body is missing")
 	}
 }
 
