@@ -102,6 +102,9 @@ func Run(ctx context.Context, in Input) ([]Result, error) {
 	}
 	rs = append(rs, secretResults...)
 	rs = append(rs, capacity(in))
+	if r, ok := gpu(in); ok {
+		rs = append(rs, r)
+	}
 	if r, ok := exposure(in); ok {
 		rs = append(rs, r)
 	}
@@ -703,6 +706,96 @@ func capacity(in Input) Result {
 		r.Message = fmt.Sprintf("fits: the tightest is %s%s", binding, note)
 	}
 	return r
+}
+
+// gpu checks that the nodes GPU workloads can run on advertise enough
+// nvidia.com/gpu for them. The capacity check matches those workloads to
+// nodes by selector and taints, but a node can match and still offer no GPU
+// (the NVIDIA device plugin is not running there) or too few slots (fewer
+// GPUs, or fewer MPS clients per GPU, than worker pods). The pods would then
+// stay Pending with nothing else failing.
+func gpu(in Input) (Result, bool) {
+	var groups []manifest.PodGroup
+	for _, g := range in.Needs.Groups {
+		if g.GPU > 0 {
+			groups = append(groups, g)
+		}
+	}
+	if len(groups) == 0 || len(in.Cluster.NodeList) == 0 {
+		return Result{}, false
+	}
+	r := Result{Code: "NT-PF-012", Check: "gpu", Severity: OK}
+	var short []string
+	for _, g := range groups {
+		var nodes []detect.Node
+		for _, n := range in.Cluster.NodeList {
+			if tolerates(g.Tolerations, n.Taints) && selects(g.NodeSelector, n.Labels) {
+				nodes = append(nodes, n)
+			}
+		}
+		if len(nodes) == 0 {
+			// The capacity check (NT-PF-008) already fails for this group.
+			continue
+		}
+		var slots, free, largest int64
+		for _, n := range nodes {
+			used := int64(0)
+			for ns, u := range n.Used {
+				// On an upgrade the release's own pods hold slots they keep.
+				if ns != in.Namespace {
+					used += u.GPU
+				}
+			}
+			slots += n.GPU
+			free += max(n.GPU-used, 0)
+			largest = max(largest, n.GPU)
+		}
+		label := describeGroup(g)
+		r.Detail = append(r.Detail, fmt.Sprintf("%s, on %s: needs %d GPU slots, %d of %d free",
+			label, plural(len(nodes), "node"), g.GPU, free, slots))
+		var big manifest.Pod
+		for _, p := range g.Pods {
+			if p.GPU > big.GPU {
+				big = p
+			}
+		}
+		switch {
+		case slots == 0:
+			r.Severity = Fail
+			r.Message = fmt.Sprintf("%s request %d GPU slots, but none of the %s they can run on advertises nvidia.com/gpu", label, g.GPU, plural(len(nodes), "node"))
+			r.Fix = "Run the NVIDIA device plugin (or the GPU Operator, or the cloud's managed GPU drivers) on that pool so its nodes advertise nvidia.com/gpu, then run preflight again. " +
+				"A node that has just joined advertises it once its driver is installed. Check with: kubectl get nodes -o custom-columns=NODE:.metadata.name,GPU:.status.allocatable.nvidia\\.com/gpu"
+			return r, true
+		case big.GPU > largest:
+			r.Severity = Fail
+			r.Message = fmt.Sprintf("a pod of %s requests %d GPU slots, more than any of its nodes offers (at most %d)", big.Workload, big.GPU, largest)
+			r.Fix = "Use nodes with more GPUs or more MPS clients per GPU for this pool, or lower that workload's nvidia.com/gpu in your values."
+			return r, true
+		case g.GPU > free:
+			short = append(short, fmt.Sprintf("%s need %d GPU slots and %d of %d are free", label, g.GPU, free, slots))
+		}
+	}
+	switch {
+	case len(short) == 0:
+		r.Message = "the GPU nodes have a slot for every GPU pod"
+		if len(r.Detail) == 0 {
+			r.Message = "no node can run the GPU workloads yet (see the capacity check)"
+		}
+		return r, true
+	case in.Cluster.Autoscaling || in.IgnoreCapacity:
+		why := "the cluster autoscaler should add GPU nodes for the pods that do not fit"
+		if !in.Cluster.Autoscaling {
+			why = "--ignore-capacity was given; GPU pods that do not fit stay Pending"
+		}
+		r.Severity = Warn
+		r.Message = "not enough GPU slots yet: " + strings.Join(short, "; ") + "; " + why
+	default:
+		r.Severity = Fail
+		r.Message = "not enough GPU slots: " + strings.Join(short, "; ")
+	}
+	r.Fix = "Each GPU worker pod takes one slot. Add GPU nodes, or share each GPU among more CUDA MPS clients (on GKE the node pool's max_shared_clients_per_gpu, on EKS the device plugin's MPS replicas) " +
+		"so that GPUs × clients per GPU covers the worker pods; each client pins firewall.firewall.config.cudaMpsPinnedDeviceMemLimit of the GPU's memory. Or disable products you do not use with --products."
+	return r, true
 }
 
 // totalCapacity compares total requests with total allocatable, for when the
