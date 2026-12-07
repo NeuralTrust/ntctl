@@ -53,15 +53,35 @@ type Node struct {
 	Taints   []corev1.Taint
 	CPUMilli int64
 	Memory   int64
+	// GPU is the node's allocatable nvidia.com/gpu: its GPUs, or its GPU
+	// slots when the device plugin shares each GPU (MPS or time-slicing).
+	// It is 0 on a node where the device plugin does not run.
+	GPU int64
 	// Used is what running pods request on this node, by namespace, so an
 	// upgrade can leave out the release's own pods.
 	Used map[string]Usage
 }
 
-// Usage is requested CPU (millicores) and memory (bytes).
+// Usage is requested CPU (millicores), memory (bytes) and nvidia.com/gpu.
 type Usage struct {
 	CPUMilli int64
 	Memory   int64
+	GPU      int64
+}
+
+// GPUResource is the extended resource the NVIDIA device plugin advertises.
+const GPUResource corev1.ResourceName = "nvidia.com/gpu"
+
+// ContainerGPU is the nvidia.com/gpu a container asks for. An extended
+// resource is set in limits, and requests, when given, must equal them.
+func ContainerGPU(r corev1.ResourceRequirements) int64 {
+	if q, ok := r.Limits[GPUResource]; ok {
+		return q.Value()
+	}
+	if q, ok := r.Requests[GPUResource]; ok {
+		return q.Value()
+	}
+	return 0
 }
 
 const (
@@ -117,9 +137,11 @@ func Inspect(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface
 		c.Nodes++
 		c.CPUMilli += n.Status.Allocatable.Cpu().MilliValue()
 		c.Memory += n.Status.Allocatable.Memory().Value()
+		gpu := n.Status.Allocatable[GPUResource]
 		c.NodeList = append(c.NodeList, Node{
 			Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints,
 			CPUMilli: n.Status.Allocatable.Cpu().MilliValue(), Memory: n.Status.Allocatable.Memory().Value(),
+			GPU:  gpu.Value(),
 			Used: map[string]Usage{},
 		})
 	}
@@ -214,6 +236,7 @@ func usage(ctx context.Context, cs kubernetes.Interface, nodes []Node) bool {
 		for _, c := range p.Spec.Containers {
 			u.CPUMilli += c.Resources.Requests.Cpu().MilliValue()
 			u.Memory += c.Resources.Requests.Memory().Value()
+			u.GPU += ContainerGPU(c.Resources)
 		}
 		u.CPUMilli += p.Spec.Overhead.Cpu().MilliValue()
 		u.Memory += p.Spec.Overhead.Memory().Value()
