@@ -117,9 +117,11 @@ type PodGroup struct {
 	NodeSelector map[string]string
 	Tolerations  []corev1.Toleration
 	Workloads    []string
-	// CPUMilli and Memory are the group's total requests.
+	// CPUMilli and Memory are the group's total requests, and GPU its total
+	// nvidia.com/gpu.
 	CPUMilli int64
 	Memory   int64
+	GPU      int64
 	// Pods are each workload's requests for one pod, which must fit a single
 	// node: its CPU and its memory together.
 	Pods []Pod
@@ -130,6 +132,21 @@ type Pod struct {
 	Workload string
 	CPUMilli int64
 	Memory   int64
+	// GPU is the pod's nvidia.com/gpu: GPUs, or GPU slots when the device
+	// plugin shares each GPU.
+	GPU int64
+}
+
+// gpuResource is the extended resource the NVIDIA device plugin advertises.
+const gpuResource = "nvidia.com/gpu"
+
+// gpus is the nvidia.com/gpu a container asks for. An extended resource is
+// set in limits, and requests, when given, must equal them.
+func gpus(c any) int64 {
+	if v := dig(c, "resources", "limits", gpuResource); v != nil {
+		return quantity(v, false)
+	}
+	return quantity(dig(c, "resources", "requests", gpuResource), false)
 }
 
 var workloadKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true, "Job": true, "CronJob": true}
@@ -225,7 +242,7 @@ func Analyse(objs []Object) Needs {
 					replicas = int64(r)
 				}
 			}
-			var podCPU, podMem int64
+			var podCPU, podMem, podGPU int64
 			for _, field := range []string{"initContainers", "containers"} {
 				for _, c := range list(pod[field]) {
 					for _, e := range list(dig(c, "env")) {
@@ -245,17 +262,19 @@ func Analyse(objs []Object) Needs {
 					if field == "containers" && kind != "Job" && kind != "CronJob" {
 						podCPU += quantity(dig(c, "resources", "requests", "cpu"), true)
 						podMem += quantity(dig(c, "resources", "requests", "memory"), false)
+						podGPU += gpus(c)
 					}
 				}
 			}
-			if podCPU+podMem > 0 {
+			if podCPU+podMem+podGPU > 0 {
 				n.CPUMilli += replicas * podCPU
 				n.Memory += replicas * podMem
 				g := group(groups, &groupOrder, pod)
 				g.Workloads = append(g.Workloads, by)
 				g.CPUMilli += replicas * podCPU
 				g.Memory += replicas * podMem
-				g.Pods = append(g.Pods, Pod{Workload: by, CPUMilli: podCPU, Memory: podMem})
+				g.GPU += replicas * podGPU
+				g.Pods = append(g.Pods, Pod{Workload: by, CPUMilli: podCPU, Memory: podMem, GPU: podGPU})
 			}
 		}
 	}

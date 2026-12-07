@@ -133,6 +133,50 @@ func TestInspectCountsRunningPods(t *testing.T) {
 	}
 }
 
+func TestInspectCountsGPUs(t *testing.T) {
+	gpuNode := node("g1", "gce://p/europe-west1-b/g1", "8", "30Gi", corev1.Taint{Key: "nvidia.com/gpu", Effect: corev1.TaintEffectNoSchedule})
+	gpuNode.Status.Allocatable[GPUResource] = resource.MustParse("4")
+	worker := func(ns, name string, gpus string, inLimits bool) *corev1.Pod {
+		res := corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
+		if inLimits {
+			res.Limits = corev1.ResourceList{GPUResource: resource.MustParse(gpus)}
+		} else {
+			res.Requests[GPUResource] = resource.MustParse(gpus)
+		}
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec:       corev1.PodSpec{NodeName: "g1", Containers: []corev1.Container{{Name: "c", Resources: res}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+	}
+	cs := fake.NewSimpleClientset(
+		node("w1", "gce://p/europe-west1-b/w1", "4", "16Gi"),
+		gpuNode,
+		worker("neuraltrust", "a", "1", true),
+		worker("neuraltrust", "b", "1", false),
+		worker("other", "c", "2", true),
+	)
+	c, err := Inspect(context.Background(), cs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpus := map[string]int64{}
+	var u map[string]Usage
+	for _, n := range c.NodeList {
+		gpus[n.Name] = n.GPU
+		if n.Name == "g1" {
+			u = n.Used
+		}
+	}
+	if gpus["w1"] != 0 || gpus["g1"] != 4 {
+		t.Fatalf("allocatable GPUs = %v", gpus)
+	}
+	// A GPU in limits or only in requests counts the same.
+	if u["neuraltrust"].GPU != 2 || u["other"].GPU != 2 {
+		t.Errorf("GPU usage = %+v", u)
+	}
+}
+
 func TestInspectDetectsAutoscaler(t *testing.T) {
 	cs := fake.NewSimpleClientset(node("w1", "aws:///eu-west-1a/i-1", "4", "16Gi"))
 	if c, _ := Inspect(context.Background(), cs, nil); c.Autoscaling {
