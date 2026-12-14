@@ -109,6 +109,12 @@ func TestNoSecretLeaks(t *testing.T) {
 			t.Errorf("%s should contain %q:\n%s", name, want, files[name])
 		}
 	}
+	// The README is ntctl's own text: written as is, not run through redaction,
+	// which would mask its prose ("secrets.yaml: Secret names").
+	want := readme(Input{Namespace: ns, Release: "neuraltrust-platform", Now: time.Unix(0, 0)})
+	if files["README.md"] != want {
+		t.Errorf("README.md was altered:\ngot:\n%s\nwant:\n%s", files["README.md"], want)
+	}
 	// A plain user name stored in a Secret must not be masked everywhere.
 	if !strings.Contains(files["resources/deployments.yaml"], "namespace: neuraltrust") {
 		t.Error("the namespace name was masked because it equals a non-secret Secret value")
