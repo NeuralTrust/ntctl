@@ -110,7 +110,7 @@ func newFlags(name, summary string, out io.Writer, o *opts, withValues bool) *fl
 		fs.StringVar(&o.gateway, "gateway", "", "expose the endpoints as Gateway API HTTPRoutes on this existing Gateway, <namespace>/<name>[:<listener>], instead of Ingresses")
 		fs.Var(&o.support, "support-telemetry", "true or false: send TrustGate and TrustGuard health metrics only (request rate, errors, latency, uptime; no prompts, responses, traces, logs or user identifiers) to NeuralTrust support. External and saas: the watchdog sends them to databridge.* and telemetry.* of --support-telemetry-region on outbound TCP 443, with the enrolment token from NT_SUPPORT_TELEMETRY_TOKEN; hybrid: sent with operational telemetry (default: off on install; upgrade keeps the install's setting)")
 		fs.StringVar(&o.supportRegion, "support-telemetry-region", "", "eu or us: the NeuralTrust region support telemetry goes to, in external and saas installs (default: the install's setting, else asked)")
-		fs.Var(&o.telemetry, "operational-telemetry", "true or false: TrustGate and TrustGuard export their own traces and metrics (request rate, errors, latency); in hybrid installs to NeuralTrust, to help support diagnose your gateway, otherwise to your in-cluster collector (default: off on install; upgrade keeps the install's setting)")
+		fs.Var(&o.telemetry, "operational-telemetry", "true or false: TrustGate and TrustGuard report their own health (request rate, errors, latency); in hybrid installs a fixed list of health metrics goes to NeuralTrust, to help support diagnose your gateway, and no traces leave; otherwise traces and metrics go to your in-cluster collector (default: off on install; upgrade keeps the install's setting)")
 	}
 	return fs
 }

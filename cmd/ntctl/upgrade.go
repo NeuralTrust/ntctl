@@ -117,9 +117,10 @@ Turned on in an external or saas install, it needs the region
 enrolment token from NeuralTrust support (NT_SUPPORT_TELEMETRY_TOKEN, or asked
 with input hidden; an existing Secret neuraltrust-support-telemetry is kept).
 
-Operational telemetry (TrustGate and TrustGuard traces and metrics: in hybrid
-installs sent to NeuralTrust, to help support diagnose your gateway; otherwise
-to your in-cluster collector) keeps the install's setting unless
+Operational telemetry (TrustGate and TrustGuard health: in hybrid installs a
+fixed list of health metrics, and no traces, sent to NeuralTrust to help
+support diagnose your gateway; otherwise traces and metrics to your in-cluster
+collector) keeps the install's setting unless
 --operational-telemetry is given. To switch it while troubleshooting, change
 nothing else and stay on the installed chart:
   ntctl upgrade --operational-telemetry=true --version <installed version>

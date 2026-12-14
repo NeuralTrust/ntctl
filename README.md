@@ -53,7 +53,7 @@ default, so pressing Enter takes a working choice:
 | Products (hybrid) | `trustgate`, `trustguard` | any of `trustgate`, `trustguard`, `dataPlane` |
 | data-plane-api (external and saas) | No | Yes: deploys data-plane-api, the TrustTest red-teaming and evaluation API. See [data-plane-api](#data-plane-api) |
 | [Support telemetry](#support-telemetry) (external and saas; hybrid installs answer it with operational telemetry) | No | Yes: the watchdog sends TrustGate and TrustGuard health metrics to NeuralTrust support, in the region you choose, with the enrolment token NeuralTrust issues |
-| [Operational telemetry](#operational-telemetry) | No | Yes: TrustGate and TrustGuard send their own traces and metrics to NeuralTrust in hybrid installs, or to your in-cluster collector otherwise |
+| [Operational telemetry](#operational-telemetry) | No | Yes: TrustGate and TrustGuard send a fixed list of health metrics, and no traces, to NeuralTrust in hybrid installs, or traces and metrics to your in-cluster collector otherwise |
 | Where images come from | the NeuralTrust registry, with your key file | your own registry: its address, and either a username and password or the nodes' own identity (ECR, Artifact Registry, ACR) |
 | PostgreSQL | run it in the cluster | your own, as a connection string `postgres://user:password@host:5432/database?sslmode=require` |
 | Redis | run it in the cluster | your own, as `redis://:password@host:6379`, or `rediss://` for TLS |
@@ -498,16 +498,20 @@ cluster, and later upgrades keep the release's own values and Secret names.
 
 ## Operational telemetry
 
-With operational telemetry on, TrustGate and TrustGuard export their own traces
-and metrics: server spans, and request rate, errors and latency. Where they go
-depends on the deployment mode:
+With operational telemetry on, TrustGate and TrustGuard report their own
+health: server spans, and request rate, errors and latency. What leaves the
+cluster depends on the deployment mode:
 
-- **hybrid** (the default): to the control plane the data plane dials, through
-  the install's egress collector and with its enrolment credentials. That is
-  NeuralTrust, unless the data plane is attached to your own central control
-  plane (`--control-plane`); then it goes there.
-- **external**: to the collector in your own cluster. Nothing leaves your
-  environment.
+- **hybrid** (the default): only a fixed list of health metrics, the one in the
+  [support telemetry documentation](https://docs.neuraltrust.ai/neuraltrust/deployment/support-telemetry).
+  The install's egress collector drops traces and anything off the list, and
+  sends the rest with its enrolment credentials to the control plane the data
+  plane dials. That is NeuralTrust, unless the data plane is attached to your
+  own central control plane (`--control-plane`); then it goes there. Charts
+  before 4.12.1 also sent traces.
+- **external** and **saas**: traces and metrics go to the collector in your own
+  cluster. Nothing leaves your environment unless you also turn on
+  [support telemetry](#support-telemetry).
 
 It is off unless you turn it on. We recommend turning it on in hybrid installs:
 NeuralTrust support can then see the health of your gateway and help you

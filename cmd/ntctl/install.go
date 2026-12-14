@@ -59,9 +59,10 @@ send it with operational telemetry, below.
 
 Operational telemetry is off unless you turn it on, here or later with
 ntctl upgrade --operational-telemetry=true --version <installed version>. TrustGate and TrustGuard then
-export their own traces and metrics (request rate, errors, latency): in hybrid
-installs to NeuralTrust, to help support diagnose your gateway; otherwise to
-your in-cluster collector. We recommend it for faster support.
+report their own health (request rate, errors, latency): hybrid installs send
+NeuralTrust a fixed list of health metrics, and no traces, to help support
+diagnose your gateway; other installs send traces and metrics to your
+in-cluster collector. We recommend it for faster support.
 
 Credentials are read from the environment, or asked for with input hidden:
   NT_TRUSTGATE_CONFIG_SYNC_TOKEN   NT_TRUSTGATE_ENROLMENT_TOKEN
@@ -274,7 +275,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if line := exposure(p.values); line != "" {
 		fmt.Fprintf(out, "  Endpoints:  %s\n", line)
 	}
-	fmt.Fprintf(out, "  Telemetry:  operational traces and metrics %s\n", values.TelemetryState(p.values))
+	fmt.Fprintf(out, "  Telemetry:  operational telemetry %s\n", values.TelemetryState(p.values))
 	if _, set := values.SupportTelemetry(p.values); set {
 		fmt.Fprintf(out, "  Support:    support telemetry %s\n", values.SupportTelemetryState(p.values))
 	}
