@@ -107,6 +107,16 @@ NT_TRUSTGATE_*), from the console when signed in, or asked for with input
 hidden. Secrets already in place are kept. --remove-products turns products
 off; their workloads are deleted.
 
+Support telemetry (TrustGate and TrustGuard health metrics only, to NeuralTrust
+support) keeps the install's setting unless --support-telemetry is given; an
+upgrade never turns it on by itself. To switch it, stay on the installed chart:
+  ntctl upgrade --support-telemetry=true --version <installed version>
+  ntctl upgrade --support-telemetry=false --version <installed version>
+Turned on in an external or saas install, it needs the region
+(--support-telemetry-region eu or us, unless the install records one) and the
+enrolment token from NeuralTrust support (NT_SUPPORT_TELEMETRY_TOKEN, or asked
+with input hidden; an existing Secret neuraltrust-support-telemetry is kept).
+
 Operational telemetry (TrustGate and TrustGuard traces and metrics: in hybrid
 installs sent to NeuralTrust, to help support diagnose your gateway; otherwise
 to your in-cluster collector) keeps the install's setting unless
@@ -210,12 +220,31 @@ func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Write
 		o.extra = values.ProductDelta(base, c.change.add, c.change.remove)
 	}
 	c.change.print(out)
+	// Only the flag changes support telemetry on an upgrade.
+	var supportSecret *corev1.Secret
+	if o.support.v != nil {
+		ch, err := o.loadChart()
+		if err != nil {
+			return nil, err
+		}
+		cs, err := o.kube.Clientset()
+		if err != nil {
+			return nil, err
+		}
+		sp, err := o.settleSupportTelemetry(ctx, in, out, cs, ch, reuse(base, o.extra), false, "", replace, dryRun)
+		if err != nil {
+			return nil, err
+		}
+		o.extra = values.Merge(orEmpty(o.extra), sp.vals)
+		supportSecret = sp.secret
+	}
 	// The chart sends a hybrid install's telemetry through one DataAgent,
 	// TrustGate's when it runs: adding it changes TrustGuard's too.
 	if values.DeploymentMode(base) == "hybrid" && has(c.change.add, "trustgate") && has(values.Installed(base), "trustguard") {
 		fmt.Fprintln(out, "TrustGate's DataAgent takes over sending this install's telemetry from TrustGuard's, so TrustGuard's DataAgent changes too; the list of changes below shows it.")
 	}
 	if len(c.change.add) == 0 {
+		c.create = appendSecret(c.create, supportSecret)
 		return c, nil
 	}
 	cs, err := o.kube.Clientset()
@@ -225,6 +254,7 @@ func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Write
 	if c.create, c.need, err = tokenSecrets(ctx, in, out, cs, o.kube.Namespace, sess, reuse(base, o.extra), c.change.add, replace, dryRun); err != nil {
 		return nil, err
 	}
+	c.create = appendSecret(c.create, supportSecret)
 	if c.consoles, err = planConsole(ctx, in, out, sess, org, c.need, pick, instanceName(base, o.release)); err != nil {
 		return nil, err
 	}

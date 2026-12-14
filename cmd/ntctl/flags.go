@@ -63,6 +63,10 @@ type opts struct {
 	output       string
 	// telemetry is --operational-telemetry; unset leaves the choice open.
 	telemetry optionalBool
+	// support is --support-telemetry; unset leaves the choice open.
+	support optionalBool
+	// supportRegion is --support-telemetry-region, eu or us.
+	supportRegion string
 	// dataPlane is --data-plane-api, global.products.dataPlane; unset leaves
 	// the choice open.
 	dataPlane optionalBool
@@ -104,6 +108,8 @@ func newFlags(name, summary string, out io.Writer, o *opts, withValues bool) *fl
 		fs.Var(&o.dataPlane, "data-plane-api", "true or false: deploy data-plane-api, the TrustTest red-teaming and evaluation API (global.products.dataPlane), in any mode; opt-in, and TrustTest may change or be removed in a future release (default: off on install; upgrade keeps the install's setting)")
 		fs.BoolVar(&o.ignoreCapacity, "ignore-capacity", false, "treat too little cluster capacity as a warning, for test clusters (pods that do not fit stay Pending)")
 		fs.StringVar(&o.gateway, "gateway", "", "expose the endpoints as Gateway API HTTPRoutes on this existing Gateway, <namespace>/<name>[:<listener>], instead of Ingresses")
+		fs.Var(&o.support, "support-telemetry", "true or false: send TrustGate and TrustGuard health metrics only (request rate, errors, latency, uptime; no prompts, responses, traces, logs or user identifiers) to NeuralTrust support. External and saas: the watchdog sends them to databridge.* and telemetry.* of --support-telemetry-region on outbound TCP 443, with the enrolment token from NT_SUPPORT_TELEMETRY_TOKEN; hybrid: sent with operational telemetry (default: off on install; upgrade keeps the install's setting)")
+		fs.StringVar(&o.supportRegion, "support-telemetry-region", "", "eu or us: the NeuralTrust region support telemetry goes to, in external and saas installs (default: the install's setting, else asked)")
 		fs.Var(&o.telemetry, "operational-telemetry", "true or false: TrustGate and TrustGuard export their own traces and metrics (request rate, errors, latency); in hybrid installs to NeuralTrust, to help support diagnose your gateway, otherwise to your in-cluster collector (default: off on install; upgrade keeps the install's setting)")
 	}
 	return fs
@@ -192,6 +198,13 @@ func (o *opts) effectiveValues(defaults values.Inputs) (map[string]any, error) {
 	vals = values.Merge(vals, values.Generate(values.Inputs{Mode: mode, ControlPlane: cp, Domain: o.domain, Platform: o.platform, Products: products, Gateway: gateway, OperationalTelemetry: o.telemetry.v}))
 	if o.dataPlane.v != nil {
 		vals = values.Merge(vals, map[string]any{"global": map[string]any{"products": map[string]any{"dataPlane": *o.dataPlane.v}}})
+	}
+	if v := o.support.v; v != nil {
+		st := map[string]any{"enabled": *v}
+		if *v && o.supportRegion != "" {
+			st["region"] = strings.ToLower(strings.TrimSpace(o.supportRegion))
+		}
+		vals = values.Merge(vals, map[string]any{"global": map[string]any{"observability": map[string]any{"supportTelemetry": st}}})
 	}
 	if o.extra != nil {
 		vals = values.Merge(vals, copyMap(o.extra))

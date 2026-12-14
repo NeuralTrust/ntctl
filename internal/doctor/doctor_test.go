@@ -161,13 +161,33 @@ func TestReleaseStates(t *testing.T) {
 }
 
 func TestReleaseShowsOperationalTelemetry(t *testing.T) {
-	if r := run(t, rel(rcommon.StatusDeployed, ""))["NT-DR-001"]; !strings.HasSuffix(r.Message, "; operational telemetry off") {
+	if r := run(t, rel(rcommon.StatusDeployed, ""))["NT-DR-001"]; !strings.HasSuffix(r.Message, "; operational telemetry off; support telemetry off") {
 		t.Errorf("message = %q", r.Message)
 	}
 	on := rel(rcommon.StatusDeployed, "")
 	on.Config = map[string]any{"global": map[string]any{"observability": map[string]any{"operationalTelemetry": true}}}
-	if r := run(t, on)["NT-DR-001"]; !strings.HasSuffix(r.Message, "; operational telemetry on, sent to NeuralTrust") || r.Severity != preflight.OK {
+	if r := run(t, on)["NT-DR-001"]; !strings.Contains(r.Message, "; operational telemetry on, sent to NeuralTrust;") || r.Severity != preflight.OK {
 		t.Errorf("message = %q (%s)", r.Message, r.Severity)
+	}
+}
+
+func TestReleaseShowsTheRealTelemetryDestination(t *testing.T) {
+	central := rel(rcommon.StatusDeployed, "")
+	central.Config = map[string]any{"global": map[string]any{
+		"controlPlane":  map[string]any{"domain": "cp.example.com"},
+		"observability": map[string]any{"supportTelemetry": map[string]any{"enabled": true}},
+	}}
+	want := "; operational telemetry on, sent to your control plane at cp.example.com; support telemetry on, health metrics sent to your control plane at cp.example.com"
+	if r := run(t, central)["NT-DR-001"]; !strings.HasSuffix(r.Message, want) {
+		t.Errorf("message = %q", r.Message)
+	}
+	external := rel(rcommon.StatusDeployed, "")
+	external.Config = map[string]any{"global": map[string]any{
+		"deploymentMode": "external",
+		"observability":  map[string]any{"supportTelemetry": map[string]any{"enabled": true, "region": "eu"}},
+	}}
+	if r := run(t, external)["NT-DR-001"]; !strings.HasSuffix(r.Message, "; support telemetry on, health metrics sent to NeuralTrust (eu, neuraltrust.ai) by the watchdog") {
+		t.Errorf("message = %q", r.Message)
 	}
 }
 

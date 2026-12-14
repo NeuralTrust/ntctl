@@ -76,6 +76,16 @@ func Load(settings *cli.EnvSettings, src Source) (*Loaded, error) {
 	return &Loaded{Chart: ch, Name: name, Version: version}, nil
 }
 
+// Defaults returns the chart's own default values, or nil when they cannot
+// be read.
+func (l *Loaded) Defaults() map[string]any {
+	acc, err := helmchart.NewAccessor(l.Chart)
+	if err != nil {
+		return nil
+	}
+	return acc.Values()
+}
+
 // Latest returns the newest published chart version in the supported range.
 func Latest(settings *cli.EnvSettings) (string, error) {
 	rc, err := RegistryClient(settings)
