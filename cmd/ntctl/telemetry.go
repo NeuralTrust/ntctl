@@ -9,13 +9,14 @@ import (
 )
 
 // telemetryUse says what operational telemetry sends and where it goes in a
-// deployment mode.
+// deployment mode. A hybrid install's egress collector lets only a fixed list
+// of health metrics leave, and no traces; the other modes keep everything in
+// the cluster.
 func telemetryUse(mode string) string {
-	const what = "TrustGate and TrustGuard send their own traces and metrics\n(request rate, errors, latency) "
 	if mode == "hybrid" {
-		return what + "to NeuralTrust, to help support diagnose your gateway. Recommended."
+		return "TrustGate and TrustGuard send a fixed list of health metrics\n(request rate, errors, latency; no traces) to NeuralTrust, to help support diagnose your gateway. Recommended."
 	}
-	return what + "to your own in-cluster collector."
+	return "TrustGate and TrustGuard send their own traces and metrics\n(request rate, errors, latency) to your own in-cluster collector."
 }
 
 // askTelemetry asks whether to turn operational telemetry on. The answer

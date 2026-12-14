@@ -256,14 +256,21 @@ func OperationalTelemetry(vals map[string]any) (on, set bool) {
 }
 
 // TelemetryState says whether operational telemetry is on and, when it is,
-// where it goes: to NeuralTrust in hybrid installs, otherwise to the
-// install's own in-cluster collector.
+// where it goes. A hybrid install sends it to the control plane it dials:
+// NeuralTrust's, or the customer's own when global.controlPlane.domain points
+// at a central control plane. In hybrid, support telemetry turns it on too, as
+// the chart does. Other modes send it to the install's in-cluster collector.
 func TelemetryState(vals map[string]any) string {
-	switch on, _ := OperationalTelemetry(vals); {
+	on, _ := OperationalTelemetry(vals)
+	hybrid := DeploymentMode(vals) == "hybrid"
+	if support, _ := SupportTelemetry(vals); hybrid && support {
+		on = true
+	}
+	switch {
 	case !on:
 		return "off"
-	case DeploymentMode(vals) == "hybrid":
-		return "on, sent to NeuralTrust"
+	case hybrid:
+		return "on, sent to " + telemetryDestination(vals)
 	default:
 		return "on, sent to your in-cluster collector"
 	}

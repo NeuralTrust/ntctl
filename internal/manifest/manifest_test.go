@@ -185,11 +185,51 @@ spec:
 	// Each pod keeps its own CPU and memory: the largest CPU and the largest
 	// memory come from different workers, and no pod needs both.
 	if w.CPUMilli != 3000 || w.Memory != 6<<30 || len(w.Workloads) != 2 ||
-		len(w.Pods) != 2 || w.Pods[0] != (Pod{"Deployment/worker", 1000, 4 << 30}) || w.Pods[1] != (Pod{"Deployment/worker2", 2000, 2 << 30}) {
+		len(w.Pods) != 2 || w.Pods[0] != (Pod{"Deployment/worker", 1000, 4 << 30, 0}) || w.Pods[1] != (Pod{"Deployment/worker2", 2000, 2 << 30, 0}) {
 		t.Errorf("GPU group = %+v", w)
 	}
 	if w.NodeSelector["accelerator"] != "nvidia" || len(w.Tolerations) != 1 || w.Tolerations[0].Key != "nvidia.com/gpu" {
 		t.Errorf("GPU placement = %+v %+v", w.NodeSelector, w.Tolerations)
+	}
+}
+
+func TestAnalyseCountsGPUs(t *testing.T) {
+	objs, err := Parse(`apiVersion: apps/v1
+kind: Deployment
+metadata: {name: worker}
+spec:
+  replicas: 3
+  template:
+    spec:
+      nodeSelector: {accelerator: nvidia}
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+      containers: [{name: c, resources: {requests: {cpu: "1", memory: 4Gi}, limits: {nvidia.com/gpu: "1"}}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gpu-only}
+spec:
+  template:
+    spec:
+      nodeSelector: {accelerator: nvidia}
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+      containers: [{name: c, resources: {requests: {nvidia.com/gpu: 2}}}]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := Analyse(objs)
+	if len(n.Groups) != 1 {
+		t.Fatalf("groups = %+v, want one GPU group", n.Groups)
+	}
+	g := n.Groups[0]
+	// Three replicas of one GPU from limits, and a pod that sets only a GPU
+	// request: it has no CPU or memory requests but still needs a GPU node.
+	if g.GPU != 5 || len(g.Pods) != 2 || g.Pods[0].GPU != 1 || g.Pods[1] != (Pod{"Deployment/gpu-only", 0, 0, 2}) {
+		t.Errorf("GPU group = %+v", g)
+	}
+	if n.CPUMilli != 3000 || n.Memory != 12<<30 {
+		t.Errorf("totals = %d m / %d B; GPUs must not change them", n.CPUMilli, n.Memory)
 	}
 }
 

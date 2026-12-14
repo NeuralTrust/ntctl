@@ -46,11 +46,23 @@ asks only which products to add and their tokens, keeps every other setting
 of the release and its chart version, and upgrades in place after showing
 what changes. With nothing new to add it changes nothing.
 
+Support telemetry is off unless you turn it on, here or later with
+ntctl upgrade --support-telemetry=true --version <installed version>. It sends
+TrustGate and TrustGuard health metrics only (request rate, errors, latency,
+uptime; never prompts, responses, traces, logs or user identifiers) to
+NeuralTrust support. External and saas installs ask for it: the watchdog sends
+it over outbound TCP 443 to databridge.* and telemetry.* of the region in
+--support-telemetry-region (eu or us), with the enrolment token NeuralTrust
+support issues for your organization, from NT_SUPPORT_TELEMETRY_TOKEN or the
+terminal, stored in the Secret neuraltrust-support-telemetry. Hybrid installs
+send it with operational telemetry, below.
+
 Operational telemetry is off unless you turn it on, here or later with
 ntctl upgrade --operational-telemetry=true --version <installed version>. TrustGate and TrustGuard then
-export their own traces and metrics (request rate, errors, latency): in hybrid
-installs to NeuralTrust, to help support diagnose your gateway; otherwise to
-your in-cluster collector. We recommend it for faster support.
+report their own health (request rate, errors, latency): hybrid installs send
+NeuralTrust a fixed list of health metrics, and no traces, to help support
+diagnose your gateway; other installs send traces and metrics to your
+in-cluster collector. We recommend it for faster support.
 
 Credentials are read from the environment, or asked for with input hidden:
   NT_TRUSTGATE_CONFIG_SYNC_TOKEN   NT_TRUSTGATE_ENROLMENT_TOKEN
@@ -60,6 +72,8 @@ Credentials are read from the environment, or asked for with input hidden:
   NT_REGISTRY_USERNAME / NT_REGISTRY_PASSWORD   for --image-registry
   NT_FIREWALL_JWT   chart 4.x: TrustGuard's FIREWALL_JWT for the NeuralTrust-hosted
                     firewall (--firewall hosted); without it the firewall runs here
+  NT_SUPPORT_TELEMETRY_TOKEN   external and saas: the support telemetry enrolment
+                    token, with --support-telemetry=true
 External and saas installs also ask how the console sends email: none (the
 default, set up later with global.email), Resend, SMTP or Amazon SES. The
 provider's settings go in the values and its credential in the Secret
@@ -204,6 +218,20 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if fwSecret != nil {
 		create = append(create, fwSecret)
 	}
+	regionHint := ""
+	if sess != nil {
+		regionHint = sess.cfg.Region
+	}
+	support, err := o.settleSupportTelemetry(ctx, in, out, cs, ch, vals, true, regionHint, f.replace, f.print())
+	if err != nil {
+		return err
+	}
+	if support.vals != nil {
+		o.extra = values.Merge(orEmpty(o.extra), support.vals)
+	}
+	if support.secret != nil {
+		create = append(create, support.secret)
+	}
 	// Tokens come from the environment, else from the console when signed
 	// in, else from the operator. Printed, they are placeholders.
 	tokens, need, err := tokenSecrets(ctx, in, out, cs, ns, sess, vals, enabledProducts(vals), f.replace, f.print())
@@ -247,7 +275,10 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if line := exposure(p.values); line != "" {
 		fmt.Fprintf(out, "  Endpoints:  %s\n", line)
 	}
-	fmt.Fprintf(out, "  Telemetry:  operational traces and metrics %s\n", values.TelemetryState(p.values))
+	fmt.Fprintf(out, "  Telemetry:  operational telemetry %s\n", values.TelemetryState(p.values))
+	if _, set := values.SupportTelemetry(p.values); set {
+		fmt.Fprintf(out, "  Support:    support telemetry %s\n", values.SupportTelemetryState(p.values))
+	}
 	if cp, _ := values.DialedControlPlane(p.values); cp != "" && values.DeploymentMode(p.values) == "hybrid" {
 		fmt.Fprintf(out, "  Connects:   control plane at %s\n", cp)
 	}

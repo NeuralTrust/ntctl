@@ -52,7 +52,8 @@ default, so pressing Enter takes a working choice:
 | How the endpoints are exposed (asked only when the cluster has a Gateway API Gateway) | Ingresses; a Gateway when the cluster has no IngressClass and is not GKE | HTTPRoutes on one of the cluster's Gateways |
 | Products (hybrid) | `trustgate`, `trustguard` | any of `trustgate`, `trustguard`, `dataPlane` |
 | data-plane-api (external and saas) | No | Yes: deploys data-plane-api, the TrustTest red-teaming and evaluation API. See [data-plane-api](#data-plane-api) |
-| [Operational telemetry](#operational-telemetry) | No | Yes: TrustGate and TrustGuard send their own traces and metrics to NeuralTrust in hybrid installs, or to your in-cluster collector otherwise |
+| [Support telemetry](#support-telemetry) (external and saas; hybrid installs answer it with operational telemetry) | No | Yes: the watchdog sends TrustGate and TrustGuard health metrics to NeuralTrust support, in the region you choose, with the enrolment token NeuralTrust issues |
+| [Operational telemetry](#operational-telemetry) | No | Yes: TrustGate and TrustGuard send a fixed list of health metrics, and no traces, to NeuralTrust in hybrid installs, or traces and metrics to your in-cluster collector otherwise |
 | Where images come from | the NeuralTrust registry, with your key file | your own registry: its address, and either a username and password or the nodes' own identity (ECR, Artifact Registry, ACR) |
 | PostgreSQL | run it in the cluster | your own, as a connection string `postgres://user:password@host:5432/database?sslmode=require` |
 | Redis | run it in the cluster | your own, as `redis://:password@host:6379`, or `rediss://` for TLS |
@@ -77,6 +78,13 @@ Then `ntctl install`:
    rolling upgrade needs room for an extra pod; above 100% it stops. A cluster
    with Cluster Autoscaler or Karpenter only gets a warning, since it adds
    nodes when pods are pending.
+
+   GPU workers also need GPU slots: the nodes they can run on must advertise
+   `nvidia.com/gpu` (the NVIDIA device plugin runs there) and have a free slot
+   for every worker pod. With CUDA MPS or time-slicing, a node advertises one
+   slot per client, so slots are GPUs × clients per GPU. Too few slots stops
+   the install, or warns with an autoscaler or `--ignore-capacity`; a GPU pool
+   that advertises no `nvidia.com/gpu` at all always stops it.
 2. Shows the cluster and the choices it is about to apply, and asks for
    confirmation.
 3. Creates the Secrets, installs the chart, waits until every workload is
@@ -108,7 +116,8 @@ ntctl install --products trustguard --yes
 
 - It asks only which products to add, offering the ones not installed, and
   then their console tokens. Domain, platform, exposure, images, PostgreSQL,
-  Redis and operational telemetry stay as the install has them.
+  Redis, operational telemetry and support telemetry stay as the install has
+  them.
 - It stays on the installed chart version unless you pass `--version`.
 - It checks the cluster as an upgrade does, so capacity counts only what is
   added. It then shows every resource that changes and asks before applying.
@@ -132,8 +141,8 @@ ntctl install --products trustguard --yes
 
 Anything you set on the command line, in a `-f` values file, or in the
 environment is not asked. `--yes` takes the defaults for the rest and skips the
-confirmation, for CI. Operational telemetry then stays off unless you pass
-`--operational-telemetry=true`:
+confirmation, for CI. Operational and support telemetry then stay off unless
+you pass `--operational-telemetry=true` or `--support-telemetry=true`:
 
 ```sh
 export NT_TRUSTGATE_CONFIG_SYNC_TOKEN=...   NT_TRUSTGATE_ENROLMENT_TOKEN=...
@@ -158,6 +167,7 @@ ntctl install --yes --domain platform.example.com \
 | Where the control plane runs | `--mode` | |
 | Where TrustGuard's firewall runs (chart 4.x): `in-cluster` or `hosted` | `--firewall` | `NT_FIREWALL_JWT` for the hosted one |
 | Whether data-plane-api (TrustTest red teaming) runs, in any mode | `--data-plane-api` | |
+| [Support telemetry](#support-telemetry), and its region in external and saas | `--support-telemetry`, `--support-telemetry-region` | `NT_SUPPORT_TELEMETRY_TOKEN` (external and saas) |
 | The console's first admin (external and saas) | | `ONPREM_SUPERADMIN_EMAIL`, `ONPREM_SUPERADMIN_PASSWORD` |
 | How the console sends email (external and saas): `none` (the default), `resend`, `smtp` or `ses` | | `NT_EMAIL_PROVIDER`, `NT_EMAIL_FROM`, `NT_EMAIL_REPLY_TO`; `NT_RESEND_API_KEY`; `NT_SMTP_HOST`, `NT_SMTP_PORT` (587), `NT_SMTP_SECURE` (true), `NT_SMTP_USER`, `NT_SMTP_PASSWORD`; `NT_SES_REGION`, `NT_SES_ACCESS_KEY_ID`, `NT_SES_SECRET_ACCESS_KEY` (unset: the pods' IAM role) |
 
@@ -355,6 +365,9 @@ Flags for `install`, `upgrade`, `preflight` and `render`:
 - `--operational-telemetry=true|false`: turn [operational telemetry](#operational-telemetry)
   on or off. Off by default on install; an upgrade without it keeps the
   install's setting.
+- `--support-telemetry=true|false` and `--support-telemetry-region eu|us`: turn
+  [support telemetry](#support-telemetry) on or off. Off by default on install;
+  an upgrade without it keeps the install's setting.
 - `--mode hybrid|external|saas`: where the control plane runs; see
   [Deployment modes](#deployment-modes).
 - `--control-plane <domain>`: hybrid only. The control plane the data plane
@@ -492,14 +505,20 @@ cluster, and later upgrades keep the release's own values and Secret names.
 
 ## Operational telemetry
 
-With operational telemetry on, TrustGate and TrustGuard export their own traces
-and metrics: server spans, and request rate, errors and latency. Where they go
-depends on the deployment mode:
+With operational telemetry on, TrustGate and TrustGuard report their own
+health: server spans, and request rate, errors and latency. What leaves the
+cluster depends on the deployment mode:
 
-- **hybrid** (the default): to NeuralTrust, through the install's egress
-  collector and with its enrolment credentials.
-- **external**: to the collector in your own cluster. Nothing leaves your
-  environment.
+- **hybrid** (the default): only a fixed list of health metrics, the one in the
+  [support telemetry documentation](https://docs.neuraltrust.ai/neuraltrust/deployment/support-telemetry).
+  The install's egress collector drops traces and anything off the list, and
+  sends the rest with its enrolment credentials to the control plane the data
+  plane dials. That is NeuralTrust, unless the data plane is attached to your
+  own central control plane (`--control-plane`); then it goes there. Charts
+  before 4.12.1 also sent traces.
+- **external** and **saas**: traces and metrics go to the collector in your own
+  cluster. Nothing leaves your environment unless you also turn on
+  [support telemetry](#support-telemetry).
 
 It is off unless you turn it on. We recommend turning it on in hybrid installs:
 NeuralTrust support can then see the health of your gateway and help you
@@ -527,6 +546,55 @@ helm upgrade neuraltrust-platform <chart> -n neuraltrust --version <installed ve
 
 `ntctl status` and `ntctl doctor` show the current setting. The values file
 ntctl saves records it as `global.observability.operationalTelemetry`.
+
+## Support telemetry
+
+Support telemetry sends NeuralTrust support a fixed list of TrustGate and
+TrustGuard health metrics: request rate, errors, latency and uptime. It never
+carries prompts, responses, tool payloads, traces, logs or anything that
+identifies your users. The exact list, and the hosts to open, are in the
+[support telemetry documentation](https://docs.neuraltrust.ai/neuraltrust/deployment/support-telemetry).
+It needs a chart that has `global.observability.supportTelemetry`; on an older
+chart ntctl refuses `--support-telemetry=true`, because the chart would ignore
+it and send nothing.
+
+- **external and saas**: the watchdog sends it over outbound TCP 443 to
+  `databridge.*` and `telemetry.*` of the region you choose: `neuraltrust.ai`
+  for `eu`, `us.neuraltrust.ai` for `us`. It authenticates with an enrolment
+  token NeuralTrust support issues for your organization. In saas, the central
+  cluster sends for every data plane attached to it; the data planes need
+  nothing new.
+- **hybrid**: it goes with [operational telemetry](#operational-telemetry),
+  through the egress collector the install already has, to the control plane
+  the data plane dials. There is no separate question, region or token.
+
+`ntctl install` asks in external and saas, with No as the default. Saying yes,
+or passing `--support-telemetry=true`, also settles:
+
+- the region: `--support-telemetry-region`, else the one the values record,
+  else the signed-in console's region, else asked. There is no default, so the
+  metrics never go to a region you did not choose.
+- the enrolment token: from `NT_SUPPORT_TELEMETRY_TOKEN`, else asked with input
+  hidden, and stored in the Secret `neuraltrust-support-telemetry` under
+  `ENROLMENT_TOKEN`. An existing Secret of that name is kept
+  (`--replace-secrets` with the variable replaces it), and so is an enrolment
+  your values already name.
+- the watchdog: turned on (`watchdog.enabled: true`), since it is the sender.
+
+Without a terminal it is never turned on unasked: without the flag it stays
+off, and with it the region and token must come from the flag and the
+environment. `ntctl upgrade` keeps the install's setting; only the flag changes
+it. To switch it, stay on the installed chart version:
+
+```sh
+NT_SUPPORT_TELEMETRY_TOKEN=... ntctl upgrade --support-telemetry=true --support-telemetry-region eu --version <installed version>
+ntctl upgrade --support-telemetry=false --version <installed version>
+```
+
+`ntctl render --support-telemetry=true` writes the same values; create the
+Secret yourself. `ntctl status` and `ntctl doctor` show where it goes. The
+values file ntctl saves records it under
+`global.observability.supportTelemetry`.
 
 ## When something is wrong
 
@@ -556,7 +624,7 @@ and a fix for each finding:
 | `NT-DR-024` | Information: Secrets earlier chart versions left that nothing reads any more, with the command that deletes them. Upgrades keep them on purpose; deleting them is optional |
 | `NT-DR-025` | `platform-secrets` is rendered by the chart and applied by Argo CD (or another tool that renders without reading the cluster), so every hard refresh generates new signing and encryption keys. It gives the fix for the install's shape and points at the recovery steps |
 | `NT-DR-026` | OpenShift Routes are not admitted by a router, with the router's reason |
-| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, and `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history |
+| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, and `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots |
 
 If you need help, send NeuralTrust support a bundle:
 
