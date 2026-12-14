@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -461,4 +462,91 @@ func TestRerenderedCredentials(t *testing.T) {
 func aged(s *corev1.Secret, d time.Duration) *corev1.Secret {
 	s.CreationTimestamp = metav1.NewTime(time.Now().Add(d))
 	return s
+}
+
+// TestClipKeepsTheCause: wrapped Go errors put the cause last, so a long line
+// keeps its start and its end and loses its middle.
+func TestClipKeepsTheCause(t *testing.T) {
+	line := `failed to start application: could not build arguments for function "main".run (github.com/NeuralTrust/DataAgent/cmd/dataagent/main.go:57): ` +
+		strings.Repeat(`failed to build *x.Y: could not build arguments for function "z".New (z.go:49): `, 6) +
+		`config: reading tenant from ENROLMENT_TOKEN: malformed jwt: want 3 segments`
+	got := clip(line, 300)
+	// The key: value redaction still masks the words after "ENROLMENT_TOKEN:"
+	// and "jwt:", as it must for any line; what names the cause survives.
+	if !strings.HasPrefix(got, "failed to start application") || !strings.Contains(got, "reading tenant from ENROLMENT_TOKEN") ||
+		!strings.HasSuffix(got, "3 segments") || !strings.Contains(got, " … ") {
+		t.Errorf("clip = %q", got)
+	}
+	if len(got) > 300+len(" … ") {
+		t.Errorf("clip is %d bytes long", len(got))
+	}
+	if short := "no need to cut"; clip(short, 300) != short {
+		t.Errorf("a short line changed: %q", clip(short, 300))
+	}
+	// Cuts land on rune boundaries.
+	if got := clip(strings.Repeat("é", 400), 300); !utf8.ValidString(got) {
+		t.Errorf("clip split a rune: %q", got)
+	}
+}
+
+// TestOOMKilledCrashIsOneFinding: a container the kernel keeps killing for
+// its memory limit is in CrashLoopBackOff too; it is reported once, as NT-DR-014.
+func TestOOMKilledCrashIsOneFinding(t *testing.T) {
+	got := run(t, rel(rcommon.StatusDeployed, ""), pod("mcp-1-a", "mcp-1", func(p *corev1.Pod) {
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", RestartCount: 3,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}}
+	}))
+	if _, ok := got["NT-DR-012"]; ok {
+		t.Errorf("an OOM-killed container was also reported as crashing: %+v", got["NT-DR-012"])
+	}
+	if _, ok := got["NT-DR-014"]; !ok {
+		t.Errorf("NT-DR-014 missing: %v", got)
+	}
+}
+
+func TestCrashWithNoLogs(t *testing.T) {
+	for _, logs := range [][]string{nil, {""}, {"(no logs: previous terminated container not found)"}} {
+		if !wroteNothing(logs) {
+			t.Errorf("wroteNothing(%q) = false", logs)
+		}
+	}
+	if wroteNothing([]string{"", "panic: boom"}) {
+		t.Error("a log with a line is not empty")
+	}
+	c := corev1.ContainerStatus{LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}}
+	if got := exitOf(c); got != "last exit: code 1 (Error)" {
+		t.Errorf("exitOf = %q", got)
+	}
+}
+
+// TestInterruptedRelease: a revision Helm marked failed because the client
+// stopped says so, and does not send the operator to unrelated findings.
+func TestInterruptedRelease(t *testing.T) {
+	r := rel(rcommon.StatusFailed, "")
+	r.Info.Description = `Upgrade "neuraltrust-platform" failed: context canceled`
+	got := run(t, r)["NT-DR-001"]
+	if !strings.Contains(got.Message, "stopped before it finished") || !strings.Contains(got.Fix, "Run `ntctl upgrade` again") || !strings.Contains(got.Fix, "ntctl rollback") {
+		t.Errorf("interrupted release: %+v", got)
+	}
+	// A wait that timed out is not an interruption: the findings explain it.
+	timedOut := run(t, rel(rcommon.StatusFailed, ""))["NT-DR-001"]
+	if strings.Contains(timedOut.Message, "stopped before it finished") {
+		t.Errorf("a timed-out wait was taken for an interruption: %+v", timedOut)
+	}
+}
+
+// The PostgreSQL server logs the logins it refuses; that is its clients'
+// failure, not its own, so NT-DR-027 skips the datastore's own container.
+func TestServesSkipsTheDatastoreItself(t *testing.T) {
+	p := corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{
+		{Name: "postgresql", Ports: []corev1.ContainerPort{{ContainerPort: 5432}}},
+		{Name: "data-plane", Ports: []corev1.ContainerPort{{ContainerPort: 8081}}},
+	}}}
+	if !serves(p, "postgresql", "PostgreSQL") {
+		t.Error("the PostgreSQL server container is not recognised")
+	}
+	if serves(p, "data-plane", "PostgreSQL") || serves(p, "postgresql", "Redis") {
+		t.Error("a client container is taken for the datastore")
+	}
 }

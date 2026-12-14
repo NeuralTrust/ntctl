@@ -119,11 +119,96 @@ func logText(line string) (string, bool) {
 	return clip(text, 300), true
 }
 
+// creds says where a container's credentials come from: each environment
+// variable read from a Secret, as "Secret <name> (key <key>)", and the
+// Secrets it loads whole with envFrom. Only names, never values.
+type creds struct {
+	vars  map[string]string
+	whole []string
+}
+
+func credsOf(p corev1.Pod, container string) creds {
+	cr := creds{vars: map[string]string{}}
+	for _, c := range p.Spec.Containers {
+		if c.Name != container {
+			continue
+		}
+		for _, e := range c.Env {
+			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+				ref := e.ValueFrom.SecretKeyRef
+				cr.vars[e.Name] = fmt.Sprintf("Secret %s (key %s)", ref.Name, ref.Key)
+			}
+		}
+		for _, ef := range c.EnvFrom {
+			if ef.SecretRef != nil {
+				cr.whole = append(cr.whole, ef.SecretRef.Name)
+			}
+		}
+	}
+	return cr
+}
+
+// where names the Secret behind the first of vars the container reads from
+// one; else a Secret it loads whole whose name contains hint, with key; else
+// fallback.
+func (cr creds) where(fallback, hint, key string, vars ...string) string {
+	for _, v := range vars {
+		if w, ok := cr.vars[v]; ok {
+			return w
+		}
+	}
+	for _, s := range cr.whole {
+		if hint != "" && strings.Contains(s, hint) {
+			return fmt.Sprintf("Secret %s (key %s)", s, key)
+		}
+	}
+	return fallback
+}
+
+// Log lines that show a datastore refusing a login. pgx reports a refused
+// SCRAM login as "failed SASL auth"; libpq-style clients print the server's
+// "password authentication failed"; 28P01 is the SQLSTATE of both.
+var (
+	postgresLoginFailed = []string{"password authentication failed", "failed SASL auth", "SQLSTATE 28P01", "(28P01)"}
+	redisLoginFailed    = []string{"WRONGPASS", "NOAUTH", "invalid username-password pair"}
+)
+
+// datastoreLogin reports whether lines show PostgreSQL or Redis refusing the
+// container's login: the datastore, the matching lines and the fix. It reads
+// running containers too: in hybrid, TrustGate and TrustGuard do not crash on
+// a refused login, they turn the feature that needs it off and log a WARN.
+func datastoreLogin(lines []string, cr creds) (store string, matched []string, fix string) {
+	match := func(subs []string) []string {
+		var out []string
+		for _, l := range lines {
+			for _, s := range subs {
+				if strings.Contains(l, s) {
+					out = append(out, l)
+					break
+				}
+			}
+		}
+		return out
+	}
+	if m := match(postgresLoginFailed); len(m) > 0 {
+		at := cr.where("the external-postgresql Secret (key POSTGRES_PASSWORD)", "postgres", "POSTGRES_PASSWORD", "DB_PASSWORD", "POSTGRES_PASSWORD", "DATABASE_PASSWORD")
+		return "PostgreSQL", m, "PostgreSQL refuses the user or password this container logs in with. Check the password in " + at +
+			" and the user in your values. The chart's own PostgreSQL keeps the password its role was created with, so that Secret must still hold it. " +
+			"Then restart the workload, or run `ntctl upgrade`."
+	}
+	if m := match(redisLoginFailed); len(m) > 0 {
+		at := cr.where("the external-redis Secret (key REDIS_PASSWORD)", "redis", "REDIS_PASSWORD", "REDIS_PASSWORD")
+		return "Redis", m, "Redis refuses the credentials this container logs in with. Check REDIS_PASSWORD (and REDIS_USERNAME) in " + at +
+			", then restart the workload, or run `ntctl upgrade`."
+	}
+	return "", nil, ""
+}
+
 // knownCause returns the fix for a failure whose log lines name a cause
 // seen before, or "" when none matches. lines are read whole; the fix never
-// quotes them. env is the container's environment, for the addresses a fix
-// can name.
-func knownCause(lines []string, env map[string]string) string {
+// quotes them. env is the container's literal environment, for the
+// addresses a fix can name; cr says which Secrets hold its credentials.
+func knownCause(lines []string, env map[string]string, cr creds) string {
 	text := strings.Join(lines, "\n")
 	has := func(subs ...string) bool {
 		for _, s := range subs {
@@ -133,19 +218,22 @@ func knownCause(lines []string, env map[string]string) string {
 		}
 		return true
 	}
+	_, _, loginFix := datastoreLogin(lines, cr)
 	switch {
 	case has("configsync", "Unauthenticated"):
 		at := "the control plane it dials"
 		if ep := env["CONFIG_SYNC_GRPC_ENDPOINT"]; ep != "" {
 			at = ep
 		}
-		return fmt.Sprintf("Config sync at %s refuses this data plane's token: the token was issued by the console of another control plane. "+
-			"Point the data plane at the control plane whose console issued the token: `ntctl upgrade --control-plane <its domain> --version <installed version>` "+
-			"(for a console at app.<domain>, that is <domain>). Or put tokens from the console of the control plane at %s in the token Secrets and run `ntctl upgrade`.", at, at)
-	case has("password authentication failed"):
-		return "PostgreSQL refuses the user or password: check the password in the external-postgresql Secret (POSTGRES_PASSWORD) and the user in your values, then run `ntctl upgrade`."
-	case has("WRONGPASS"), has("NOAUTH"), has("invalid username-password pair"):
-		return "Redis refuses the credentials: check REDIS_PASSWORD (and REDIS_USERNAME) in the external-redis Secret, then run `ntctl upgrade`."
+		secret := cr.where("the product's config-sync token Secret", "", "", "CONFIG_SYNC_TOKEN")
+		// A refused token proves only that this control plane does not
+		// accept it, not why: most often it is wrong or revoked.
+		return fmt.Sprintf("Config sync at %s refuses this data plane's token. Either the token is wrong: mistyped, cut short, revoked, "+
+			"or its instance was deleted. Get this instance's token from the console, put it in %s, and run `ntctl upgrade`. "+
+			"Or the token comes from the console of another control plane: point the data plane at that one with "+
+			"`ntctl upgrade --control-plane <its domain> --version <installed version>` (for a console at app.<domain>, that is <domain>).", at, secret)
+	case loginFix != "":
+		return loginFix
 	case has("x509:"):
 		return "A TLS certificate is not trusted (see the x509 error above): with a private CA, give its bundle to the chart (global.controlPlane.caSecretName for the control plane), or use the server's public certificate."
 	case has("no such host"), has("produced zero addresses"):

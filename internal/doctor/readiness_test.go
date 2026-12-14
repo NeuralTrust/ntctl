@@ -97,10 +97,72 @@ func TestKnownCause(t *testing.T) {
 		"all good": "",
 	}
 	for line, want := range cases {
-		got := knownCause([]string{line}, ep)
+		got := knownCause([]string{line}, ep, creds{})
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("knownCause(%q) = %q, want it to contain %q", line, got, want)
 		}
+	}
+}
+
+// TestRefusedTokenFix: a refused token proves only that this control plane
+// does not accept it. The fix gives the likely cause first and names the
+// Secret, and offers another control plane as the other cause, not as fact.
+func TestRefusedTokenFix(t *testing.T) {
+	ep := map[string]string{"CONFIG_SYNC_GRPC_ENDPOINT": "agentgateway-configsync.neuraltrust.ai:443"}
+	cr := creds{vars: map[string]string{"CONFIG_SYNC_TOKEN": "Secret agentgateway-config-sync (key CONFIG_SYNC_TOKEN)"}}
+	got := knownCause([]string{"ERROR configsync: rpc error: code = Unauthenticated desc = missing or invalid config-sync token"}, ep, cr)
+	for _, want := range []string{"Either the token is wrong", "revoked", "Secret agentgateway-config-sync (key CONFIG_SYNC_TOKEN)", "Or the token comes from the console of another control plane", "--control-plane"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("fix should contain %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "the token was issued by the console of another control plane") {
+		t.Errorf("fix asserts another control plane as the cause:\n%s", got)
+	}
+}
+
+func TestDatastoreLogin(t *testing.T) {
+	pod := corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+		Name: "data-plane",
+		Env: []corev1.EnvVar{
+			{Name: "DB_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "postgresql-secrets"}, Key: "POSTGRES_PASSWORD"}}},
+			{Name: "LOG_LEVEL", Value: "info"},
+		},
+		EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "redis-secrets"}}}},
+	}}}}
+	cr := credsOf(pod, "data-plane")
+	cases := []struct {
+		name, line, store, where string
+	}{
+		{"pgx SCRAM, as TrustGuard logs it", `{"level":"WARN","msg":"failed to build exporter, skipping","error":"apply metrics schema migrations: failed to connect to ` +
+			"`user=neuraltrust database=neuraltrust`" + `: 10.96.82.234:5432 (control-plane-postgresql): failed SASL auth: FATAL"}`,
+			"PostgreSQL", "Secret postgresql-secrets (key POSTGRES_PASSWORD)"},
+		{"libpq", `FATAL: password authentication failed for user "nt"`, "PostgreSQL", "Secret postgresql-secrets (key POSTGRES_PASSWORD)"},
+		{"SQLSTATE", `ERROR: connect failed (SQLSTATE 28P01)`, "PostgreSQL", "Secret postgresql-secrets"},
+		{"Redis, loaded whole", "WRONGPASS invalid username-password pair or user is disabled", "Redis", "Secret redis-secrets (key REDIS_PASSWORD)"},
+		{"unrelated", "connection reset by peer", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			store, matched, fix := datastoreLogin([]string{"starting", c.line}, cr)
+			if store != c.store {
+				t.Fatalf("store = %q, want %q", store, c.store)
+			}
+			if c.store == "" {
+				return
+			}
+			if len(matched) != 1 || matched[0] != c.line {
+				t.Errorf("matched = %q, want only the failing line", matched)
+			}
+			if !strings.Contains(fix, c.where) {
+				t.Errorf("fix should name %q:\n%s", c.where, fix)
+			}
+		})
+	}
+	// With no reference in the spec, the fix falls back to the external Secret.
+	if _, _, fix := datastoreLogin([]string{"failed SASL auth"}, creds{}); !strings.Contains(fix, "external-postgresql") {
+		t.Errorf("fallback fix = %q", fix)
 	}
 }
 

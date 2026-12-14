@@ -178,7 +178,8 @@ func (o *opts) preflightFirewall(ctx context.Context, choice string) (map[string
 
 func runStatus(ctx context.Context, args []string, out io.Writer) error {
 	var o opts
-	fs := newFlags("status", "Show readiness, pods that need attention and the DNS records for an install.", out, &o, false)
+	fs := newFlags("status", "Show readiness, pods that need attention and the DNS records for an install.\n\n"+
+		"Exits 0 when the namespace has the release, and 4 when it has none (check --namespace and --release).", out, &o, false)
 	fs.StringVar(&o.output, "output", "text", "text or json")
 	if err := parse(fs, args); err != nil {
 		return err
@@ -203,7 +204,13 @@ func runStatus(ctx context.Context, args []string, out io.Writer) error {
 		doc := map[string]any{"release": releaseSummary(rel), "status": st}
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(doc)
+		if err := enc.Encode(doc); err != nil {
+			return err
+		}
+		if rel == nil {
+			return errNoRelease
+		}
+		return nil
 	}
 	if rel == nil {
 		fmt.Fprintf(out, "No release %q in namespace %q.\n\n", o.release, o.kube.Namespace)
@@ -221,6 +228,9 @@ func runStatus(ctx context.Context, args []string, out io.Writer) error {
 	// Something is not running: the next step is finding out why.
 	if (rel != nil && (failed(rel) || status(rel).IsPending())) || !st.Ready() || len(st.Problems) > 0 {
 		fmt.Fprintln(out, "\nRun `ntctl doctor` for the cause and how to fix it.")
+	}
+	if rel == nil {
+		return errNoRelease
 	}
 	return nil
 }

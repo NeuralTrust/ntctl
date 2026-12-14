@@ -58,6 +58,11 @@ Run "ntctl <command> -h" for the flags of a command.
 // errPreflight marks a run stopped by failing checks; the details were printed.
 var errPreflight = errors.New("preflight checks failed")
 
+// errNoRelease marks a status or doctor run that found no release to look
+// at; what was found was printed. Its own exit code, so a script tells "no
+// install here" (often a wrong --namespace or --release) from a healthy one.
+var errNoRelease = errors.New("no release in the namespace")
+
 // exitInterrupted is the shell's code for a process ended by SIGINT (128 + 2).
 const exitInterrupted = 130
 
@@ -139,6 +144,8 @@ func exitCode(ctx context.Context, err error, stderr io.Writer) int {
 		return 0
 	case errors.Is(err, errPreflight):
 		return 3
+	case errors.Is(err, errNoRelease):
+		return 4
 	case errors.Is(err, prompt.ErrInterrupted):
 		// Interrupted at a question: every command asks before it changes anything.
 		fmt.Fprintln(stderr, "\nInterrupted.")
