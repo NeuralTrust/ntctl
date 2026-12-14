@@ -211,6 +211,9 @@ func TestAskOperationalTelemetry(t *testing.T) {
 			if c.mode == "external" && strings.Contains(out.String(), "to NeuralTrust") {
 				t.Errorf("an external install was told its telemetry goes to NeuralTrust:\n%s", out.String())
 			}
+			if c.mode != "external" && !strings.Contains(out.String(), "no traces") {
+				t.Errorf("a hybrid install was not told that no traces leave:\n%s", out.String())
+			}
 		})
 	}
 }

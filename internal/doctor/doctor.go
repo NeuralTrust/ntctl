@@ -314,7 +314,7 @@ func releaseCheck(in Input) preflight.Result {
 	default:
 		r.Severity = preflight.Warn
 	}
-	r.Message += "; operational telemetry " + values.TelemetryState(rel.Config)
+	r.Message += "; operational telemetry " + values.TelemetryState(rel.Config) + "; support telemetry " + values.SupportTelemetryState(rel.Config)
 	return r
 }
 

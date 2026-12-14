@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"helm.sh/helm/v4/pkg/action"
@@ -70,6 +71,15 @@ func runRender(ctx context.Context, args []string, out io.Writer) error {
 	ch, err := chart.Load(o.kube.Settings(), chart.Source{Path: o.chartPath, Version: o.version})
 	if err != nil {
 		return err
+	}
+	if err := supportChart(ch, o.support.v); err != nil {
+		return err
+	}
+	// The values install would write: in external and saas, the watchdog on
+	// and the enrolment read from neuraltrust-support-telemetry, which the
+	// operator creates.
+	if v := o.support.v; v != nil {
+		vals = values.Merge(vals, values.SupportTelemetryValues(vals, *v, strings.ToLower(strings.TrimSpace(o.supportRegion))))
 	}
 	rendered, err := helm.Render(ctx, ch, vals, helm.RenderOptions{Release: o.release, Namespace: o.kube.Namespace, KubeVersion: kubeVersion})
 	if err != nil {
@@ -204,7 +214,8 @@ func runStatus(ctx context.Context, args []string, out io.Writer) error {
 		if cp, _ := values.DialedControlPlane(rel.Config); cp != "" && values.DeploymentMode(rel.Config) == "hybrid" {
 			fmt.Fprintf(out, "Control plane: %s\n", cp)
 		}
-		fmt.Fprintf(out, "Operational telemetry: %s\n\n", values.TelemetryState(rel.Config))
+		fmt.Fprintf(out, "Operational telemetry: %s\n", values.TelemetryState(rel.Config))
+		fmt.Fprintf(out, "Support telemetry: %s\n\n", values.SupportTelemetryState(rel.Config))
 	}
 	st.Print(out)
 	// Something is not running: the next step is finding out why.
@@ -219,10 +230,12 @@ func releaseSummary(rel *release.Release) map[string]any {
 		return nil
 	}
 	telemetry, _ := values.OperationalTelemetry(rel.Config)
+	support, _ := values.SupportTelemetry(rel.Config)
 	return map[string]any{
 		"name": rel.Name, "chart": rel.Chart.Metadata.Version, "revision": rel.Version,
 		"status": rel.Info.Status.String(), "updated": rel.Info.LastDeployed,
 		"deploymentMode": values.DeploymentMode(rel.Config), "operationalTelemetry": telemetry,
+		"supportTelemetry": support,
 	}
 }
 
@@ -295,6 +308,9 @@ func (o *opts) prepare(ctx context.Context, mode preflight.Mode, willCreate map[
 	}
 	ch, err := o.loadChart()
 	if err != nil {
+		return nil, err
+	}
+	if err := supportChart(ch, o.support.v); err != nil {
 		return nil, err
 	}
 	renderVals := vals
@@ -395,12 +411,17 @@ func (o *opts) clients() (kubernetes.Interface, dynamic.Interface, error) {
 }
 
 // managedSecrets are the Secrets `ntctl install` creates for these values:
-// the pull secret and, in hybrid, the token Secrets of the enabled products.
+// the pull secret and, in hybrid, the token Secrets of the enabled products;
+// in external and saas, the first admin's and the support telemetry
+// enrolment token's when the values point at ntctl's.
 func managedSecrets(vals map[string]any) map[string][]string {
 	out := map[string][]string{secrets.PullSecret: {".dockerconfigjson"}}
 	if values.DeploymentMode(vals) != "hybrid" {
 		if values.Get(vals, "global", "superadmin", "existingSecret", "name") == setup.AdminSecret {
 			out[setup.AdminSecret] = []string{setup.AdminEmailKey, setup.AdminPassKey}
+		}
+		if on, _ := values.SupportTelemetry(vals); on && values.Get(vals, "global", "observability", "supportTelemetry", "enrolment", "existingSecret") == values.SupportTelemetrySecret {
+			out[values.SupportTelemetrySecret] = []string{values.EnrolmentKey}
 		}
 		return out
 	}
