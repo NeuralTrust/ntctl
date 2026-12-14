@@ -471,10 +471,8 @@ func TestClipKeepsTheCause(t *testing.T) {
 		strings.Repeat(`failed to build *x.Y: could not build arguments for function "z".New (z.go:49): `, 6) +
 		`config: reading tenant from ENROLMENT_TOKEN: malformed jwt: want 3 segments`
 	got := clip(line, 300)
-	// The key: value redaction still masks the words after "ENROLMENT_TOKEN:"
-	// and "jwt:", as it must for any line; what names the cause survives.
-	if !strings.HasPrefix(got, "failed to start application") || !strings.Contains(got, "reading tenant from ENROLMENT_TOKEN") ||
-		!strings.HasSuffix(got, "3 segments") || !strings.Contains(got, " … ") {
+	if !strings.HasPrefix(got, "failed to start application") ||
+		!strings.HasSuffix(got, "reading tenant from ENROLMENT_TOKEN: malformed jwt: want 3 segments") || !strings.Contains(got, " … ") {
 		t.Errorf("clip = %q", got)
 	}
 	if len(got) > 300+len(" … ") {

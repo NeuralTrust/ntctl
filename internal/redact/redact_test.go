@@ -40,6 +40,41 @@ func TestText(t *testing.T) {
 	}
 }
 
+// A word of an error message after a sensitive key is kept; a value is not,
+// even next to one.
+func TestTextKeepsMessageWords(t *testing.T) {
+	keep := []string{
+		"config: reading tenant from ENROLMENT_TOKEN: malformed jwt: want 3 segments",
+		"configsync: transport refused the token: rpc error: code = Unauthenticated desc = missing or invalid config-sync token",
+		"verify token: invalid signature",
+		"parse jwt: Malformed.",
+		"enableToken: true",
+		"API_KEY=missing",
+		`{"level":"ERROR","error":"parse jwt: malformed"}`,
+		`{"msg":"{\"error\":\"verify token: expired\"}"}`,
+	}
+	for _, in := range keep {
+		if got := Text(in); got != in {
+			t.Errorf("Text(%q) = %q, want it unchanged", in, got)
+		}
+	}
+	mask := []string{
+		"token: CANARY invalid",
+		"password=CANARY",
+		`password: "invalid-CANARY"`,
+		"jwt: malformedCANARY",
+		"secret: CANARY: invalid",
+		`"token": "invalid"`,
+		`{"error":"token: CANARY"}`,
+	}
+	for _, in := range mask {
+		got := Text(in)
+		if strings.Contains(got, "CANARY") || !strings.Contains(got, Mask) {
+			t.Errorf("Text(%q) = %q, want the value masked", in, got)
+		}
+	}
+}
+
 func TestValue(t *testing.T) {
 	doc := map[string]any{
 		"global": map[string]any{
