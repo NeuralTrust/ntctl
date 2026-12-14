@@ -162,7 +162,9 @@ func Write(ctx context.Context, w io.Writer, in Input) (*Summary, error) {
 	// Longest first, so a value that contains another is masked whole.
 	sort.Slice(bw.known, func(i, j int) bool { return len(bw.known[i]) > len(bw.known[j]) })
 
-	bw.add("README.md", []byte(readme(in)))
+	// ntctl writes the README itself and it holds no cluster data, so it is not
+	// redacted: the key: value rule would mask its own prose ("Secret names").
+	bw.write("README.md", []byte(readme(in)))
 	bw.yaml("versions.yaml", in.Versions)
 	bw.add("doctor.txt", doctorText(in.Findings))
 	bw.json("doctor.json", in.Findings)
@@ -212,6 +214,12 @@ func (b *writer) add(name string, data []byte) {
 	for _, v := range b.known {
 		data = bytes.ReplaceAll(data, v, []byte(redact.Mask))
 	}
+	b.write(name, data)
+}
+
+// write writes one file as given, with no redaction. Only for text ntctl
+// generates itself; everything read from the cluster goes through add.
+func (b *writer) write(name string, data []byte) {
 	hdr := &tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), ModTime: b.now, Typeflag: tar.TypeReg}
 	if err := b.tw.WriteHeader(hdr); err != nil {
 		b.fail(name, err)
