@@ -609,13 +609,13 @@ and a fix for each finding:
 
 | Code | Finding |
 |---|---|
-| `NT-DR-001` | The release failed, or an install or upgrade was interrupted |
+| `NT-DR-001` | The release failed, or an install or upgrade was interrupted. When ntctl or Helm was stopped mid-change (Ctrl+C, a closed terminal, a cancelled CI job), it says so and gives `ntctl upgrade` to finish, or `ntctl rollback` to return to the last working revision |
 | `NT-DR-010` | Images do not pull, grouped by cause: credentials refused, image or tag missing, registry unreachable |
 | `NT-DR-011` | A container cannot start because a Secret or ConfigMap is missing; for one the secrets generator writes, it says why the generator did not run |
-| `NT-DR-012` | A container keeps crashing; its last log lines are shown |
+| `NT-DR-012` | A container keeps crashing; its last log lines are shown, or, when it wrote none, its exit code and reason. A crash that `NT-DR-014` already explains is not reported twice |
 | `NT-DR-013` | Pods cannot be scheduled, with the scheduler's reason |
 | `NT-DR-014` | A container was killed for exceeding its memory limit |
-| `NT-DR-015` | A container runs but never becomes ready; the probe's failures and the container's last errors are shown, with a fix for causes it recognises (a config-sync token from another control plane, refused database credentials, an untrusted certificate) |
+| `NT-DR-015` | A container runs but never becomes ready; the probe's failures and the container's last errors are shown, with a fix for causes it recognises (a config-sync token from another control plane, refused database or Redis credentials, with the Secret that holds them, an untrusted certificate). A refused config-sync token is either wrong or from another control plane; the fix covers both |
 | `NT-DR-016` | A Job, ReplicaSet, StatefulSet or DaemonSet cannot create its pods because admission refuses them: an OpenShift SecurityContextConstraint (with the service account and the `oc adm policy` command that unblocks it) or the namespace's Pod Security level |
 | `NT-DR-020` | A volume is not bound |
 | `NT-DR-021` | A Job failed, such as a database bootstrap hook; its last log lines are shown |
@@ -624,6 +624,7 @@ and a fix for each finding:
 | `NT-DR-024` | Information: Secrets earlier chart versions left that nothing reads any more, with the command that deletes them. Upgrades keep them on purpose; deleting them is optional |
 | `NT-DR-025` | `platform-secrets` is rendered by the chart and applied by Argo CD (or another tool that renders without reading the cluster), so every hard refresh generates new signing and encryption keys. It gives the fix for the install's shape and points at the recovery steps |
 | `NT-DR-026` | OpenShift Routes are not admitted by a router, with the router's reason |
+| `NT-DR-027` | A running container's log shows PostgreSQL or Redis refusing its login (some services only warn and carry on without that store), with the Secret that holds the password |
 | `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, and `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots |
 
 If you need help, send NeuralTrust support a bundle:
@@ -675,6 +676,7 @@ there if you no longer need them.
 | 1 | Error |
 | 2 | Unknown command |
 | 3 | Checks failed (`preflight` or `doctor`); nothing was changed |
+| 4 | No release in the namespace (`doctor`, `status`): check `--namespace` and `--release` |
 
 ## Building
 

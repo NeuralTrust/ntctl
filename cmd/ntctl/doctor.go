@@ -23,8 +23,12 @@ import (
 const doctorSummary = `Diagnose an install: the preflight checks against what is deployed, then
 what goes wrong at runtime (images that do not pull, missing Secrets, crashing
 or OOM-killed containers, pods that cannot be scheduled, volumes and Jobs that
-never finish, endpoints without an address). Each finding has a code and a fix.
-Changes nothing. Works on installs made with plain Helm too.`
+never finish, endpoints without an address, a database or Redis refusing a
+login). Each finding has a code and a fix. Changes nothing. Works on installs
+made with plain Helm too.
+
+Exits 0 when nothing fails, 3 when a check fails, and 4 when the namespace has
+no release (check --namespace and --release).`
 
 // diagnosis is a doctor run and what it looked at.
 type diagnosis struct {
@@ -55,6 +59,7 @@ func (o *opts) diagnose(ctx context.Context, logLines int64) (*diagnosis, error)
 	}
 	findings, err := doctor.Run(ctx, doctor.Input{
 		Clientset: cs, Dynamic: dyn, Namespace: o.kube.Namespace, Release: o.release, Current: current, Cluster: cluster, LogLines: logLines,
+		ReadRunningLogs: true,
 	})
 	if err != nil {
 		return nil, err
@@ -80,6 +85,17 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if err := preflight.Print(out, d.findings, o.output == "json"); err != nil {
 		return err
+	}
+	if d.current == nil {
+		// Whatever the namespace's workloads show, there is no install to
+		// call healthy: say so, with an exit code of its own.
+		if o.output != "json" {
+			if preflight.Failed(d.findings) {
+				fmt.Fprintln(out, "\nFix the FAIL findings above.")
+			}
+			fmt.Fprintf(out, "\nNo release %q in namespace %q to diagnose: check --namespace and --release.\n", o.release, o.kube.Namespace)
+		}
+		return errNoRelease
 	}
 	if preflight.Failed(d.findings) {
 		if o.output != "json" {

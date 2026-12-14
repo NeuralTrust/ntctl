@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -50,6 +51,10 @@ type Input struct {
 	Cluster *detect.Cluster
 	// LogLines is how many log lines a crashing container's finding carries.
 	LogLines int64
+	// ReadRunningLogs reads the recent log of every running container, to
+	// find a datastore refusing its login (NT-DR-027). Off in the install
+	// wait loop, which polls.
+	ReadRunningLogs bool
 	// Now is the time readiness is judged at; nil means time.Now.
 	Now func() time.Time
 }
@@ -88,7 +93,7 @@ func Run(ctx context.Context, in Input) ([]preflight.Result, error) {
 	out = append(out, more...)
 	// A failed release with nothing else wrong points at the evidence, not
 	// at findings that are not there.
-	if in.Current != nil && in.Current.Info != nil && in.Current.Info.Status == rcommon.StatusFailed && !preflight.Failed(out[1:]) {
+	if in.Current != nil && in.Current.Info != nil && in.Current.Info.Status == rcommon.StatusFailed && !interrupted(in.Current) && !preflight.Failed(out[1:]) {
 		out[0].Fix = "No other finding explains it. `ntctl support-bundle` collects the logs and events for NeuralTrust support; once the cause is fixed, run `ntctl upgrade` to apply the release again."
 	}
 	// Log lines and events can carry credentials; they are printed, so they
@@ -302,6 +307,11 @@ func releaseCheck(in Input) preflight.Result {
 		r.Severity = preflight.Fail
 		r.Detail = lines(rel.Info.Description, 8)
 		r.Fix = "Fix the cause shown by the findings below, then run `ntctl upgrade` to apply the release again."
+		if interrupted(rel) {
+			r.Message += " (the last change was stopped before it finished)"
+			r.Fix = "ntctl or Helm was stopped (Ctrl+C, a closed terminal, a cancelled CI job) while it applied or waited for this revision, so Helm marked it failed. " +
+				"Run `ntctl upgrade` again to finish applying it. If an earlier revision worked and you would rather keep it, `ntctl rollback --namespace " + in.Namespace + "` returns to it."
+		}
 	case rcommon.StatusPendingInstall:
 		r.Severity = preflight.Fail
 		r.Message += " (an install was interrupted, or is still running)"
@@ -316,6 +326,13 @@ func releaseCheck(in Input) preflight.Result {
 	}
 	r.Message += "; operational telemetry " + values.TelemetryState(rel.Config) + "; support telemetry " + values.SupportTelemetryState(rel.Config)
 	return r
+}
+
+// interrupted reports whether a failed revision failed because the client
+// stopped: Helm records the cancelled context as its description. A wait that
+// timed out ("context deadline exceeded") is not one: the findings explain it.
+func interrupted(rel *release.Release) bool {
+	return rel.Info != nil && rel.Info.Status == rcommon.StatusFailed && strings.Contains(rel.Info.Description, "context canceled")
 }
 
 // deployedChecks runs the preflight checks against the deployed manifest and
@@ -433,6 +450,10 @@ func podFindings(ctx context.Context, in Input, pods []corev1.Pod, stale map[str
 	pulls := &pullFailures{}
 	groups := map[string]*group{}
 	var order []string
+	// reported marks pod/container whose crash or readiness fix already
+	// names a refused datastore login; loginSeen, workload/container already
+	// given an NT-DR-027, so one workload's logs are read once.
+	reported, loginSeen := map[string]bool{}, map[string]bool{}
 	add := func(workload string, r preflight.Result, pod string) *group {
 		k := r.Code + "/" + workload
 		g, ok := groups[k]
@@ -446,6 +467,10 @@ func podFindings(ctx context.Context, in Input, pods []corev1.Pod, stale map[str
 	}
 	for _, p := range pods {
 		w := workloadOf(p)
+		initContainer := map[string]bool{}
+		for _, ic := range p.Status.InitContainerStatuses {
+			initContainer[ic.Name] = true
+		}
 		statuses := append(append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...)
 		for _, c := range statuses {
 			if c.State.Waiting != nil {
@@ -463,6 +488,11 @@ func podFindings(ctx context.Context, in Input, pods []corev1.Pod, stale map[str
 						Fix:     fix,
 					}, p.Name)
 				case "CrashLoopBackOff":
+					// A container the kernel killed for its memory limit is
+					// NT-DR-014's, below: one cause, one finding.
+					if oomKilled(c) {
+						break
+					}
 					g := add(w, preflight.Result{
 						Code: "NT-DR-012", Check: "crashing", Severity: preflight.Fail,
 						Message: fmt.Sprintf("%s container %s keeps crashing (restarts: %d)", w, c.Name, c.RestartCount),
@@ -471,12 +501,22 @@ func podFindings(ctx context.Context, in Input, pods []corev1.Pod, stale map[str
 					if len(g.pods) == 1 {
 						logs := lastLogs(ctx, in, p.Name, c.Name, true, in.LogLines)
 						g.r.Detail = clipAll(logs)
-						if fix := knownCause(logs, env(p, c.Name)); fix != "" {
+						if wroteNothing(logs) {
+							g.r.Detail = append(g.r.Detail, exitOf(c))
+							g.r.Fix = fmt.Sprintf("The container wrote no log lines before it stopped; its exit is above. "+
+								"`kubectl logs -n %s %s -c %s --previous` shows anything it wrote since; `ntctl support-bundle` collects the logs and events for NeuralTrust support.",
+								in.Namespace, p.Name, c.Name)
+						}
+						if fix := knownCause(logs, env(p, c.Name), credsOf(p, c.Name)); fix != "" {
 							g.r.Fix = fix
+						}
+						if store, _, _ := datastoreLogin(logs, credsOf(p, c.Name)); store != "" {
+							reported[p.Name+"/"+c.Name] = true
 						}
 					}
 				}
 			}
+			var raw []string // the running container's recent log, when read
 			if notReady(p, c, in.now()) {
 				g := add(w, preflight.Result{
 					Code: "NT-DR-015", Check: "readiness", Severity: preflight.Fail,
@@ -485,14 +525,34 @@ func podFindings(ctx context.Context, in Input, pods []corev1.Pod, stale map[str
 				}, p.Name)
 				if len(g.pods) == 1 {
 					events := filter(eventsFor(ctx, in, "Pod", p.Name), "Unhealthy: Readiness probe failed", "Unhealthy: Startup probe failed")
-					raw := lastLogs(ctx, in, p.Name, c.Name, false, 200)
+					raw = lastLogs(ctx, in, p.Name, c.Name, false, 200)
 					g.r.Detail = append(events, notableLines(raw, int(in.LogLines))...)
-					if fix := knownCause(raw, env(p, c.Name)); fix != "" {
+					fix := knownCause(raw, env(p, c.Name), credsOf(p, c.Name))
+					if fix != "" {
 						g.r.Fix = fix
+					}
+					// The readiness fix already names the refused login.
+					if _, _, loginFix := datastoreLogin(raw, credsOf(p, c.Name)); loginFix != "" && loginFix == fix {
+						reported[p.Name+"/"+c.Name] = true
 					}
 				}
 			}
-			if t := c.LastTerminationState.Terminated; t != nil && t.Reason == "OOMKilled" {
+			if in.ReadRunningLogs && c.State.Running != nil && !initContainer[c.Name] && !reported[p.Name+"/"+c.Name] && !loginSeen[w+"/"+c.Name] {
+				if raw == nil {
+					raw = lastLogs(ctx, in, p.Name, c.Name, false, 200)
+				}
+				cr := credsOf(p, c.Name)
+				if store, matched, fix := datastoreLogin(raw, cr); store != "" && !serves(p, c.Name, store) {
+					loginSeen[w+"/"+c.Name] = true
+					add(w, preflight.Result{
+						Code: "NT-DR-027", Check: "datastore", Severity: preflight.Fail,
+						Message: fmt.Sprintf("%s container %s cannot log in to %s", w, c.Name, store),
+						Detail:  clipAll(lastN(matched, 3)),
+						Fix:     fix,
+					}, p.Name)
+				}
+			}
+			if oomKilled(c) {
 				add(w, preflight.Result{
 					Code: "NT-DR-014", Check: "memory", Severity: preflight.Warn,
 					Message: fmt.Sprintf("%s container %s was killed for exceeding its memory limit", w, c.Name),
@@ -756,6 +816,68 @@ func lastLogs(ctx context.Context, in Input, pod, container string, previous boo
 	return lines
 }
 
+// oomKilled reports whether the container's last instance was killed for
+// exceeding its memory limit.
+func oomKilled(c corev1.ContainerStatus) bool {
+	t := c.LastTerminationState.Terminated
+	return t != nil && t.Reason == "OOMKilled"
+}
+
+// storePorts are the ports a datastore container listens on.
+var storePorts = map[string]int32{"PostgreSQL": 5432, "Redis": 6379}
+
+// serves reports whether a container is the datastore itself: its log names
+// the logins it refuses ("FATAL: password authentication failed for user …"),
+// which are its clients' failures, already reported on them.
+func serves(p corev1.Pod, container, store string) bool {
+	for _, c := range p.Spec.Containers {
+		if c.Name != container {
+			continue
+		}
+		for _, port := range c.Ports {
+			if port.ContainerPort == storePorts[store] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// wroteNothing reports whether a container's log, as lastLogs returns it,
+// has no line it wrote: empty, blank, or only lastLogs' own "(no logs: …)".
+func wroteNothing(lines []string) bool {
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, "(no logs:") {
+			return false
+		}
+	}
+	return true
+}
+
+// exitOf describes how a container's last instance ended.
+func exitOf(c corev1.ContainerStatus) string {
+	t := c.LastTerminationState.Terminated
+	if t == nil {
+		return "last exit: not reported"
+	}
+	s := fmt.Sprintf("last exit: code %d", t.ExitCode)
+	if t.Reason != "" {
+		s += " (" + t.Reason + ")"
+	}
+	if t.Signal != 0 {
+		s += fmt.Sprintf(", signal %d", t.Signal)
+	}
+	return s
+}
+
+// lastN returns the last n of lines.
+func lastN(lines []string, n int) []string {
+	if len(lines) > n {
+		return lines[len(lines)-n:]
+	}
+	return lines
+}
+
 // clipAll clips every line, as anything printed must be.
 func clipAll(lines []string) []string {
 	out := make([]string, len(lines))
@@ -839,14 +961,24 @@ func firstLine(s string) string {
 	return clip(s, 300)
 }
 
-// clip redacts a line, then shortens it. Redacting first means a secret cut
-// in half by the limit is still recognised.
+// clip redacts a line, then shortens it to about n bytes by eliding its
+// middle. Redacting first means a secret cut in half is still recognised.
+// The end is kept because wrapped Go errors put the cause last ("failed to
+// build X: … : malformed jwt"); the start, because it says what failed.
 func clip(s string, n int) string {
 	s = redact.Text(s)
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	head := n / 3
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	tail := len(s) - (n - head)
+	for tail < len(s) && !utf8.RuneStart(s[tail]) {
+		tail++
+	}
+	return s[:head] + " … " + s[tail:]
 }
 
 // lines splits text into at most n non-empty lines.

@@ -25,6 +25,7 @@ func TestExitCodeOfAnInterrupt(t *testing.T) {
 		{"during the run", cancelled, context.Canceled, 130, "Error: context canceled\nInterrupted."},
 		{"not interrupted", context.Background(), errors.New("boom"), 1, "Error: boom"},
 		{"preflight", context.Background(), errPreflight, 3, ""},
+		{"no release", context.Background(), errNoRelease, 4, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
