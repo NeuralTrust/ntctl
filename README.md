@@ -77,6 +77,13 @@ Then `ntctl install`:
    rolling upgrade needs room for an extra pod; above 100% it stops. A cluster
    with Cluster Autoscaler or Karpenter only gets a warning, since it adds
    nodes when pods are pending.
+
+   GPU workers also need GPU slots: the nodes they can run on must advertise
+   `nvidia.com/gpu` (the NVIDIA device plugin runs there) and have a free slot
+   for every worker pod. With CUDA MPS or time-slicing, a node advertises one
+   slot per client, so slots are GPUs × clients per GPU. Too few slots stops
+   the install, or warns with an autoscaler or `--ignore-capacity`; a GPU pool
+   that advertises no `nvidia.com/gpu` at all always stops it.
 2. Shows the cluster and the choices it is about to apply, and asks for
    confirmation.
 3. Creates the Secrets, installs the chart, waits until every workload is
@@ -556,7 +563,7 @@ and a fix for each finding:
 | `NT-DR-024` | Information: Secrets earlier chart versions left that nothing reads any more, with the command that deletes them. Upgrades keep them on purpose; deleting them is optional |
 | `NT-DR-025` | `platform-secrets` is rendered by the chart and applied by Argo CD (or another tool that renders without reading the cluster), so every hard refresh generates new signing and encryption keys. It gives the fix for the install's shape and points at the recovery steps |
 | `NT-DR-026` | OpenShift Routes are not admitted by a router, with the router's reason |
-| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, and `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history |
+| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, and `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots |
 
 If you need help, send NeuralTrust support a bundle:
 
