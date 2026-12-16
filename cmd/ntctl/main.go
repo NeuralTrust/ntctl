@@ -128,6 +128,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runInstances(api.TrustGate)(ctx, args[1:], stdout)
 	case "trustguard":
 		err = runInstances(api.TrustGuard)(ctx, args[1:], stdout)
+	case "probe":
+		// Not listed: the egress probe pod runs it.
+		err = runProbe(ctx, args[1:], stdout)
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2

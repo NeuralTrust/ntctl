@@ -721,3 +721,58 @@ func noNtctlSecrets(t *testing.T, cs kubernetes.Interface, ns string) {
 		}
 	}
 }
+
+// TestE2EInstallChecksEgress installs a chart that dials an address outside
+// the cluster, with the egress probe image NTCTL_E2E_PROBE_IMAGE (built from
+// this tree and loaded into the cluster). When the address cannot be
+// reached, install stops before Helm and keeps the namespace and Secrets for
+// the next run; when it can, the install goes on.
+func TestE2EInstallChecksEgress(t *testing.T) {
+	image := os.Getenv("NTCTL_E2E_PROBE_IMAGE")
+	if image == "" {
+		t.Skip("NTCTL_E2E_PROBE_IMAGE is not set")
+	}
+	const ns = "ntctl-e2e-egress"
+	cs := cluster(t, ns)
+	srv := console(t)
+	srv.AddInstallToken("nti_e2e-egress-1", api.TrustGate)
+	srv.AddInstallToken("nti_e2e-egress-2", api.TrustGate)
+
+	chart := toyChart(t)
+	dial := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dial\ndata:\n  DATABRIDGE_ADDR: databridge.neuraltrust.ai:443\n"
+	if err := os.WriteFile(filepath.Join(chart, "templates", "dial.yaml"), []byte(dial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	blackhole := filepath.Join(dir, "blackhole.yaml")
+	if err := os.WriteFile(blackhole, []byte("global:\n  hostAliases:\n  - ip: 192.0.2.10\n    hostnames: [databridge.neuraltrust.ai]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := []string{"install", "--yes", "--namespace", ns, "--chart", chart, "--domain", "egress.example.com",
+		"--image-registry", "registry.example.com/nt", "--image-registry-node-auth", "--app-url", srv.URL,
+		"--save-values", filepath.Join(dir, "values.yaml"), "--timeout", "1m", "--egress-probe-image", image}
+
+	out := ntctl(t, 3, append(cmd, "-f", blackhole, "--install-token", "nti_e2e-egress-1")...)
+	for _, want := range []string{"NT-PF-013", "databridge.neuraltrust.ai:443: tcp:", "Nothing was installed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if cfg, err := (kube.Options{Kubeconfig: os.Getenv("NTCTL_E2E_KUBECONFIG"), Namespace: ns}).Helm(); err != nil {
+		t.Fatal(err)
+	} else if rel, err := helm.Current(cfg, "neuraltrust-platform"); err != nil || rel != nil {
+		t.Fatalf("a failed egress check installed the release: %v", err)
+	}
+	if _, err := cs.CoreV1().Secrets(ns).Get(context.Background(), values.TrustGateConfigSync, metav1.GetOptions{}); err != nil {
+		t.Fatalf("the token Secret was not kept for the next run: %v", err)
+	}
+	pods, err := cs.CoreV1().Pods(ns).List(context.Background(), metav1.ListOptions{})
+	if err != nil || len(pods.Items) != 0 {
+		t.Fatalf("the probe left pods behind: %v %v", err, pods)
+	}
+
+	out = ntctl(t, 0, append(cmd, "--install-token", "nti_e2e-egress-2", "--replace-secrets")...)
+	if !strings.Contains(out, "pods reach what the release dials outside the cluster: databridge.neuraltrust.ai:443") {
+		t.Errorf("the egress check did not pass:\n%s", out)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/NeuralTrust/ntctl/internal/detect"
 	"github.com/NeuralTrust/ntctl/internal/doctor"
 	"github.com/NeuralTrust/ntctl/internal/helm"
+	"github.com/NeuralTrust/ntctl/internal/manifest"
 	"github.com/NeuralTrust/ntctl/internal/preflight"
 	"github.com/NeuralTrust/ntctl/internal/version"
 )
@@ -24,8 +25,10 @@ const doctorSummary = `Diagnose an install: the preflight checks against what is
 what goes wrong at runtime (images that do not pull, missing Secrets, crashing
 or OOM-killed containers, pods that cannot be scheduled, volumes and Jobs that
 never finish, endpoints without an address, a database or Redis refusing a
-login). Each finding has a code and a fix. Changes nothing. Works on installs
-made with plain Helm too.
+login). Each finding has a code and a fix. Changes nothing, apart from one
+short-lived pod that checks the release reaches what it dials outside the
+cluster (--egress-probe=false skips it). Works on installs made with plain
+Helm too.
 
 Exits 0 when nothing fails, 3 when a check fails, and 4 when the namespace has
 no release (check --namespace and --release).`
@@ -73,6 +76,8 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 	fs := newFlags("doctor", doctorSummary, out, &o, false)
 	fs.StringVar(&o.output, "output", "text", "text or json")
 	fs.Int64Var(&logLines, "log-lines", 10, "log lines to show for a crashing container")
+	var egress egressFlags
+	egress.register(fs)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -82,6 +87,21 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if o.output != "json" {
 		fmt.Fprintf(out, "Checking %s, namespace %q.\n\n", o.kube.Target(), o.kube.Namespace)
+	}
+	progress := out
+	if o.output == "json" {
+		progress = io.Discard
+	}
+	if d.current != nil {
+		objs, err := manifest.Parse(d.current.Manifest)
+		if err != nil {
+			return err
+		}
+		if r, err := egress.egressCheck(ctx, progress, d.cs, o.kube.Namespace, d.current.Config, objs); err != nil {
+			return err
+		} else if r != nil {
+			d.findings = append(d.findings, *r)
+		}
 	}
 	if err := preflight.Print(out, d.findings, o.output == "json"); err != nil {
 		return err

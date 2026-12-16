@@ -376,9 +376,9 @@ config-sync endpoint the plane dials.
 | `ntctl adopt` | Checks that an install made with plain `helm` can be managed with ntctl, changing nothing (`--chart` for air-gapped clusters) |
 | `ntctl uninstall` | Removes an install; its volumes and generated credentials, and the Secrets ntctl created, are kept unless you pass `--delete-data` / `--delete-secrets` |
 | `ntctl status` | Workload readiness, pods that need attention, and DNS records |
-| `ntctl doctor` | Says what is wrong with an install and how to fix it (`--output json`) |
+| `ntctl doctor` | Says what is wrong with an install and how to fix it (`--output json`); it also runs the [egress check](#egress-check) |
 | `ntctl support-bundle` | Writes a redacted `.tar.gz` for NeuralTrust support |
-| `ntctl preflight` | Runs the install or upgrade checks without changing anything (`--for upgrade`, `--output json`, `--firewall`) |
+| `ntctl preflight` | Runs the install or upgrade checks (`--for upgrade`, `--output json`, `--firewall`). It changes nothing, apart from the short-lived pod of the [egress check](#egress-check) when the namespace exists |
 | `ntctl render` | Prints the manifests an install would apply, as `helm template` does; `--output-dir` also writes the values. Apply them with a tool that runs Helm hooks, or the secrets generator does not run |
 | `ntctl secrets create` / `print` | Creates, or prints with their values, the Secrets the chart's secrets generator would make: for GitOps tools that skip hooks, and vaults (see [Generated credentials](#generated-credentials)) |
 | `ntctl version` | The `ntctl` version, the latest chart version, and whether a newer `ntctl` is out |
@@ -643,6 +643,46 @@ Secret yourself. `ntctl status` and `ntctl doctor` show where it goes. The
 values file ntctl saves records it under
 `global.observability.supportTelemetry`.
 
+## Egress check
+
+A data plane dials out: its config-sync and DataBridge endpoints, and the
+collector that sends telemetry. ntctl checks that the cluster reaches them
+from where the workloads run, not only from your machine. It starts one
+short-lived pod in the namespace, `ntctl-egress-probe-*`, that dials each
+address the release would dial and completes a TLS handshake with it. The pod
+uses the release's settings:
+
+- the proxy in `global.proxy`, with the chart's `NO_PROXY` additions;
+- the CA bundle in `global.controlPlane.caSecretName` or `global.customCaCert`;
+- `global.hostAliases`, `global.nodeSelector`, `global.tolerations` and
+  `global.affinity`;
+- the image registry and pull Secrets the chart uses.
+
+The pod runs as non-root with a read-only root filesystem and no service
+account token. It is deleted when the check ends, whatever the outcome.
+
+`NT-PF-013` says at which step each address fails, with the fix for that step:
+
+| Step | Meaning |
+|---|---|
+| `dns` | The cluster's DNS does not resolve the name |
+| `tcp` | No connection: a firewall, NetworkPolicy, security group or missing NAT |
+| `tls` | The certificate is refused: a TLS-inspecting proxy whose CA the chart is not given, or a name pointed at the wrong address |
+| `proxy` | The proxy cannot be reached, or refuses the tunnel |
+| `proxy-auth` | The proxy wants credentials, or refuses the ones in its URL |
+
+`ntctl install` runs the check after it creates the namespace and Secrets,
+and before Helm installs anything. When an address cannot be reached, it
+stops: nothing is installed, and the namespace and Secrets are kept for the
+next run. `ntctl preflight` runs the check when the namespace and its pull
+Secret already exist, and `ntctl doctor` runs it for the installed release.
+
+The pod runs ntctl's own image, `ntctl:v<version>`, from the registry the chart
+pulls from: NeuralTrust's, or `global.imageRegistry` when you mirror the
+images. Mirror it along with the platform's images. If the image cannot be
+pulled, the check is a warning and the install goes on. To use another image,
+pass `--egress-probe-image`; to skip the check, pass `--egress-probe=false`.
+
 ## When something is wrong
 
 ```sh
@@ -672,7 +712,7 @@ and a fix for each finding:
 | `NT-DR-025` | `platform-secrets` is rendered by the chart and applied by Argo CD (or another tool that renders without reading the cluster), so every hard refresh generates new signing and encryption keys. It gives the fix for the install's shape and points at the recovery steps |
 | `NT-DR-026` | OpenShift Routes are not admitted by a router, with the router's reason |
 | `NT-DR-027` | A running container's log shows PostgreSQL or Redis refusing its login (some services only warn and carry on without that store), with the Secret that holds the password |
-| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, and `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots |
+| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots, and `NT-PF-013` is the [egress check](#egress-check) |
 
 If you need help, send NeuralTrust support a bundle:
 
