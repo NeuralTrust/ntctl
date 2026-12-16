@@ -1,0 +1,4 @@
+# Only the binaries the release image job places in dist/.
+*
+!dist/linux_amd64/ntctl
+!dist/linux_arm64/ntctl

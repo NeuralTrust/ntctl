@@ -105,9 +105,11 @@ func runRender(ctx context.Context, args []string, out io.Writer) error {
 func runPreflight(ctx context.Context, args []string, out io.Writer) error {
 	var o opts
 	var mode, fw string
-	fs := newFlags("preflight", "Check a cluster against what an install or upgrade needs. Changes nothing.", out, &o, true)
+	fs := newFlags("preflight", "Check a cluster against what an install or upgrade needs. Changes nothing, apart from one short-lived pod that checks, when the namespace exists, that the cluster reaches what the release dials outside it (--egress-probe=false skips it).", out, &o, true)
 	fs.StringVar(&mode, "for", "install", "install or upgrade")
 	fs.StringVar(&o.output, "output", "text", "text or json")
+	var egress egressFlags
+	egress.register(fs)
 	fs.StringVar(&fw, "firewall", "", "chart 4.x with TrustGuard, as for install: in-cluster or hosted (default: hosted when NT_FIREWALL_JWT is set or the Secret "+values.FirewallJWTSecret+" exists)")
 	if err := parse(fs, args); err != nil {
 		return err
@@ -129,6 +131,16 @@ func runPreflight(ctx context.Context, args []string, out io.Writer) error {
 	p, err := o.prepare(ctx, m, willCreate)
 	if err != nil {
 		return err
+	}
+	// The egress probe's progress lines would break the JSON document.
+	progress := out
+	if o.output == "json" {
+		progress = io.Discard
+	}
+	if r, err := egress.egressCheck(ctx, progress, p.cs, o.kube.Namespace, p.renderValues, p.objects); err != nil {
+		return err
+	} else if r != nil {
+		p.results = append(p.results, *r)
 	}
 	if err := preflight.Print(out, p.results, o.output == "json"); err != nil {
 		return err
@@ -289,6 +301,9 @@ type prepared struct {
 	// one; objects are what the checks ran against, hooks included.
 	planned *helm.Planned
 	objects []manifest.Object
+	// renderValues are the values the objects were rendered with: for an
+	// upgrade, the release's values with the changes on top.
+	renderValues map[string]any
 	// notes are changes ntctl made to the values on its own, said before the
 	// operator confirms.
 	notes []string
@@ -401,7 +416,7 @@ func (o *opts) prepare(ctx context.Context, mode preflight.Mode, willCreate map[
 	if err != nil {
 		return nil, err
 	}
-	return &prepared{cs: cs, dyn: dyn, cfg: cfg, cluster: cluster, current: current, chart: ch, values: vals, results: results, planned: planned, objects: objs, notes: notes}, nil
+	return &prepared{cs: cs, dyn: dyn, cfg: cfg, cluster: cluster, current: current, chart: ch, values: vals, results: results, planned: planned, objects: objs, renderValues: renderVals, notes: notes}, nil
 }
 
 // loadChart loads the chart --chart / --version name, once per command.

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -87,6 +89,33 @@ type Needs struct {
 	// from inside the cluster, such as its config-sync and DataBridge
 	// endpoints. Cluster-local names are left out.
 	Dials []string
+	// Egress is every address outside the cluster the release dials: Dials,
+	// plus the HTTPS endpoints its OpenTelemetry exporters send to.
+	Egress []string
+}
+
+// exporterEndpoint matches an `endpoint: https://...` line of a collector
+// configuration held in a ConfigMap.
+var exporterEndpoint = regexp.MustCompile(`(?m)^\s*endpoint:\s*["']?(https://[^"'\s]+)`)
+
+// exporterAddrs returns the external host:port of each HTTPS exporter
+// endpoint in a collector configuration.
+func exporterAddrs(config string) []string {
+	var out []string
+	for _, m := range exporterEndpoint.FindAllStringSubmatch(config, -1) {
+		u, err := url.Parse(m[1])
+		if err != nil || u.Hostname() == "" || strings.Contains(u.Host, "${") {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			port = "443"
+		}
+		if addr := net.JoinHostPort(u.Hostname(), port); external(addr) {
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 // dialKeys are the environment variables and ConfigMap keys that carry a
@@ -171,6 +200,7 @@ func Analyse(objs []Object) Needs {
 	groups := map[string]*PodGroup{}
 	var groupOrder []string
 	dials := map[string]bool{}
+	egress := map[string]bool{}
 	dial := func(key string, v any) {
 		if addr, _ := v.(string); dialKeys[key] && external(strings.TrimSpace(addr)) {
 			dials[strings.TrimSpace(addr)] = true
@@ -191,6 +221,11 @@ func Analyse(objs []Object) Needs {
 			if d, ok := o["data"].(map[string]any); ok {
 				for k, v := range d {
 					dial(k, v)
+					if text, ok := v.(string); ok {
+						for _, a := range exporterAddrs(text) {
+							egress[a] = true
+						}
+					}
 				}
 			}
 		case kind == "Service" && dig(o, "spec", "type") == "LoadBalancer":
@@ -291,6 +326,10 @@ func Analyse(objs []Object) Needs {
 		n.Groups = append(n.Groups, *groups[k])
 	}
 	n.Dials = keys(dials)
+	for a := range dials {
+		egress[a] = true
+	}
+	n.Egress = keys(egress)
 	n.PullSecrets = keys(pull)
 	n.StorageClasses = keys(storage)
 	n.IngressClasses = keys(ingress)

@@ -1,4 +1,5 @@
-# Builds, signs and attaches the binaries to a published release.
+# Builds, signs and attaches the binaries to a published release, then
+# publishes the same Linux binaries as the image the egress probe runs.
 
 name: Release binaries
 
@@ -29,3 +30,53 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # A separate job, so a failed push never holds back the binaries. Pushing
+  # uses the prod release identity, which only repos listed in gitops
+  # release-repos.txt can mint, from a v* tag.
+  image:
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # registry login and keyless cosign signing
+    env:
+      IMAGE: europe-west1-docker.pkg.dev/neuraltrust-app-prod/nt-docker/ntctl
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Download and verify the release's Linux binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern 'ntctl_linux_*.tar.gz' --pattern checksums.txt
+          cd dist
+          sha256sum --check --ignore-missing --strict checksums.txt
+          for arch in amd64 arm64; do
+            mkdir -p "linux_$arch"
+            tar -xzf "ntctl_linux_$arch.tar.gz" -C "linux_$arch" ntctl
+          done
+      - uses: sigstore/cosign-installer@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.PROD_WIF_PROVIDER }}
+          service_account: ${{ secrets.PROD_WIF_SERVICE_ACCOUNT }}
+      - run: gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.TAG }}
+      - name: Sign the image
+        run: cosign sign --yes "${IMAGE}@${{ steps.push.outputs.digest }}"

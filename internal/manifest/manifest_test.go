@@ -290,6 +290,29 @@ metadata:
 data:
   CONFIG_SYNC_GRPC_ENDPOINT: trustguard-control.neuraltrust.svc.cluster.local:9090
   DATABRIDGE_ADDR: databridge:443
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: collector
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: "[::]:4317"
+    exporters:
+      otlphttp/saas:
+        endpoint: "https://telemetry.cp.example.com"
+      otlphttp/mirror:
+        endpoint: https://otel.example.org:4318/v1
+      otlphttp/local:
+        endpoint: "https://collector.nt.svc.cluster.local:4318"
+      otlphttp/env:
+        endpoint: "https://${env:OTLP_HOST}"
+      otlphttp/plain:
+        endpoint: "http://plain.example.com"
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +320,10 @@ data:
 	got := Analyse(objs).Dials
 	if strings.Join(got, " ") != "agentgateway-configsync.cp.example.com:443 databridge.cp.example.com:443" {
 		t.Fatalf("dials = %v, want the two control-plane addresses only", got)
+	}
+	egress := Analyse(objs).Egress
+	if strings.Join(egress, " ") != "agentgateway-configsync.cp.example.com:443 databridge.cp.example.com:443 otel.example.org:4318 telemetry.cp.example.com:443" {
+		t.Fatalf("egress = %v", egress)
 	}
 }
 

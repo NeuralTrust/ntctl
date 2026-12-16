@@ -124,6 +124,7 @@ type installFlags struct {
 	// installToken, region and appURL are --install-token and the console
 	// that minted it.
 	installToken, region, appURL string
+	egress                       egressFlags
 }
 
 func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writer) error {
@@ -147,6 +148,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	fs.StringVar(&f.installToken, "install-token", "", "install token minted in the console ("+api.InstallTokenPrefix+"…): no sign-in needed; redeemed once you confirm (env NT_INSTALL_TOKEN)")
 	fs.StringVar(&f.region, "region", "", "with --install-token: the region of the console that minted it, "+strings.Join(config.RegionNames(), " or ")+" (default "+config.DefaultRegion+")")
 	fs.StringVar(&f.appURL, "app-url", "", "with --install-token: the console's URL, instead of the region's (for a dev or self-hosted console)")
+	f.egress.register(fs)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -387,6 +389,31 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 			return err
 		}
 		fmt.Fprintf(out, "Saved the values to %s (no credentials).\n", f.saveValues)
+	}
+	// The values are final only now (an install token can move the control
+	// plane), so the endpoints are read from a fresh render.
+	if f.egress.on {
+		objs, err := o.renderedObjects(ctx, p)
+		if err != nil {
+			return err
+		}
+		r, err := f.egress.egressCheck(ctx, out, p.cs, ns, p.values, objs)
+		if err != nil {
+			return err
+		}
+		if r != nil {
+			if err := preflight.Print(out, []preflight.Result{*r}, false); err != nil {
+				return err
+			}
+			if r.Severity == preflight.Fail {
+				again := "run install again"
+				if f.saveValues != "" {
+					again += " with -f " + f.saveValues
+				}
+				fmt.Fprintf(out, "\nNothing was installed: the cluster cannot reach what the release dials. The namespace and Secrets were kept; fix the egress, then %s.\n", again)
+				return errPreflight
+			}
+		}
 	}
 
 	fmt.Fprintf(out, "Installing… waiting up to %s for every workload to become ready.\n", f.timeout)
