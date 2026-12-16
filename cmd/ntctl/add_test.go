@@ -67,7 +67,7 @@ func TestAddProductsStopsBeforeAnyToken(t *testing.T) {
 			var out bytes.Buffer
 			o := c.o
 			o.release, o.kube.Namespace = "neuraltrust-platform", "neuraltrust"
-			err := o.addProducts(context.Background(), c.in(&out), &out, c.f, nil, installed(c.cfg))
+			err := o.addProducts(context.Background(), c.in(&out), &out, c.f, tokenOrigin{}, installed(c.cfg))
 			switch {
 			case c.err == "" && err != nil:
 				t.Fatalf("err = %v\n%s", err, out.String())

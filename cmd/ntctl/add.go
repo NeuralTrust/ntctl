@@ -22,7 +22,7 @@ import (
 // release, so it asks only which products to add and their tokens, then
 // upgrades in place on the installed chart, as `ntctl upgrade --products`
 // does. Running it again with nothing new changes nothing.
-func (o *opts) addProducts(ctx context.Context, in *prompt.Prompter, out io.Writer, f installFlags, sess *session, rel *release.Release) error {
+func (o *opts) addProducts(ctx context.Context, in *prompt.Prompter, out io.Writer, f installFlags, origin tokenOrigin, rel *release.Release) error {
 	if err := interrupted(rel, o.kube.Namespace); err != nil {
 		return err
 	}
@@ -88,7 +88,11 @@ func (o *opts) addProducts(ctx context.Context, in *prompt.Prompter, out io.Writ
 		o.version = rel.Chart.Metadata.Version
 	}
 
-	plan, err := o.planChange(ctx, in, out, rel, "", sess, f.org, f.instances, f.replace, false)
+	// The products to add are chosen: an install token must cover them.
+	if origin.install != nil {
+		origin.install.explicit = true
+	}
+	plan, err := o.planChange(ctx, in, out, rel, "", origin, f.replace, false)
 	if err != nil {
 		return err
 	}

@@ -286,6 +286,44 @@ in the environment still take precedence.
 This needs a console that offers CLI sign-in. Without one, `ntctl login` says so
 and everything else works as described above.
 
+### Headless installs
+
+For an install with no browser, such as a CI job or a script, mint an install
+token in the console and pass it instead of signing in:
+
+```sh
+NT_INSTALL_TOKEN=nti_... ntctl install --yes --domain platform.example.com \
+  --registry-key registry-key.json
+```
+
+`--install-token nti_...` does the same as the variable. The token names the
+organization and one private instance per product, so `--org` and
+`--trustgate-instance` / `--trustguard-instance` do not apply.
+
+- **Redeemed once you confirm.** ntctl checks the cluster and shows the summary
+  first, and redeems the token only after you confirm (or with `--yes`). A run
+  that stops before then leaves the token unused. A token the console refuses
+  leaves nothing in the cluster.
+- **Single-use and short-lived.** A token redeems once. If it was already used,
+  has expired or was revoked, ntctl says so; mint a new one in the console.
+  Running the same install again on the installed release redeems nothing.
+- **The token chooses the products.** Without `--products`, the install keeps
+  the products the token covers and leaves the others out. With `--products`
+  (or `global.products` in your values), the token must cover every product
+  named, or nothing is installed.
+- **Which console.** The default is the EU console. A token minted in the US
+  console needs `--region us`. `--app-url` names any other console, such as a
+  dev or self-hosted one. The region also sets `global.saasRegion` when your
+  values do not.
+
+The tokens go into the same Secrets as when you type them in or sign in, and
+the data plane dials the control plane the console names. Nothing from the
+token is written to the saved values file. Without a sign-in, ntctl cannot
+record the instances' endpoints in the console, so it prints them for you to
+set there. The registry key still comes from `--registry-key`. An install token
+applies to hybrid installs only: external and saas installs take no NeuralTrust
+token.
+
 ### data-plane-api
 
 data-plane-api, the TrustTest red-teaming and evaluation API, is opt-in in every
@@ -479,7 +517,9 @@ it out to upgrade the chart in the same step.
 The new product's token Secrets are created as `install` creates them: from
 `NT_TRUSTGUARD_CONFIG_SYNC_TOKEN` and `NT_TRUSTGUARD_ENROLMENT_TOKEN` (or the
 `NT_TRUSTGATE_*` pair), from the console when you are signed in, or asked for
-with input hidden. Secrets already in place are kept, and a dry run asks for
+with input hidden. To add a product with an install token, run
+`ntctl install --products <product> --install-token nti_...` on the installed
+release. Secrets already in place are kept, and a dry run asks for
 nothing. If the install's values name Secrets of their own for that product,
 those names are kept and ntctl creates nothing for them.
 

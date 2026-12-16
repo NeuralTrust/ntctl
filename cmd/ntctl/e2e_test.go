@@ -299,20 +299,7 @@ func TestE2EInstallRecordsTheEndpoint(t *testing.T) {
 	srv.AddInstance(api.TrustGate, "org-1", api.Instance{ID: "gw-e2e", Name: "edge-1"})
 	ntctl(t, 0, "login", "--app-url", srv.URL)
 
-	chart := t.TempDir()
-	files := map[string]string{
-		"Chart.yaml":            "apiVersion: v2\nname: neuraltrust-platform\nversion: 3.0.0\n",
-		"templates/config.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: e2e\ndata:\n  domain: {{ .Values.global.domain | quote }}\n",
-	}
-	for name, body := range files {
-		p := filepath.Join(chart, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	chart := toyChart(t)
 	out := ntctl(t, 0, "install", "--yes", "--namespace", ns, "--chart", chart, "--domain", "ready.example.com",
 		"--products", "trustgate", "--image-registry", "registry.example.com/nt", "--image-registry-node-auth",
 		"--trustgate-instance", "edge-1", "--save-values", "", "--timeout", "1m")
@@ -353,6 +340,101 @@ func TestE2EInstallRecordsTheEndpoint(t *testing.T) {
 	out = ntctl(t, 0, "install", "--yes", "--namespace", ns, "--chart", chart, "--products", "trustguard", "--save-values", "")
 	if !strings.Contains(out, "nothing to do") || len(srv.Issued()) != issued {
 		t.Errorf("a repeated add was not a no-op (%d -> %d configs):\n%s", issued, len(srv.Issued()), out)
+	}
+}
+
+// toyChart writes a chart that installs one ConfigMap, e2e, and becomes
+// ready at once, for tests of what ntctl does around Helm.
+func toyChart(t *testing.T) string {
+	t.Helper()
+	chart := t.TempDir()
+	files := map[string]string{
+		"Chart.yaml":            "apiVersion: v2\nname: neuraltrust-platform\nversion: 3.0.0\n",
+		"templates/config.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: e2e\ndata:\n  domain: {{ .Values.global.domain | quote }}\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(chart, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return chart
+}
+
+// TestE2EInstallWithAnInstallToken installs headless with an install token
+// that covers TrustGate only, without signing in: nothing is redeemed until
+// the run is confirmed, the install keeps the product the token covers, its
+// Secrets hold the issued tokens, and the saved values hold none. Running it
+// again redeems nothing.
+func TestE2EInstallWithAnInstallToken(t *testing.T) {
+	const ns = "ntctl-e2e-token"
+	cs := cluster(t, ns)
+	srv := console(t)
+	srv.AddInstallToken("nti_e2e-token", api.TrustGate)
+	t.Setenv("NT_INSTALL_TOKEN", "nti_e2e-token")
+	saved := filepath.Join(t.TempDir(), "values.yaml")
+	cmd := []string{"install", "--namespace", ns, "--chart", toyChart(t), "--domain", "token.example.com",
+		"--image-registry", "registry.example.com/nt", "--image-registry-node-auth", "--app-url", srv.URL,
+		"--save-values", saved, "--timeout", "1m"}
+
+	// A token the console refuses leaves nothing behind, not even the
+	// namespace.
+	out := ntctl(t, 1, append(cmd, "--yes", "--install-token", "nti_unknown")...)
+	if !strings.Contains(out, "does not know this install token") {
+		t.Fatalf("an unknown token:\n%s", out)
+	}
+	if _, err := cs.CoreV1().Namespaces().Get(context.Background(), ns, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a refused token left the namespace: %v", err)
+	}
+
+	// Unconfirmed, the token is not spent.
+	out = ntctl(t, 1, cmd...)
+	if !strings.Contains(out, "from the install token, redeemed at "+srv.URL+" once you confirm") || srv.Redeems() != 1 {
+		t.Fatalf("an unconfirmed run redeemed %d times:\n%s", srv.Redeems(), out)
+	}
+
+	out = ntctl(t, 0, append(cmd, "--yes")...)
+	for _, want := range []string{"Redeemed the install token for private TrustGate", "does not cover trustguard", "installing trustgate",
+		"Set the endpoint of private TrustGate \"headless-trustgate\" to https://gateway.token.example.com in the console"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	issued := srv.Issued()
+	if len(issued) != 1 || srv.Redeems() != 2 {
+		t.Fatalf("%d redemptions issued %v", srv.Redeems(), issued)
+	}
+	if got := secretValue(t, cs, ns, values.TrustGateConfigSync, values.ConfigSyncKey); got != issued[0].Config.ConfigSyncToken {
+		t.Error("the config-sync Secret does not hold the issued token")
+	}
+	if got := secretValue(t, cs, ns, values.TrustGateEnrolment, values.EnrolmentKey); got != issued[0].Config.EnrolmentToken {
+		t.Error("the enrolment Secret does not hold the issued token")
+	}
+	if _, err := cs.CoreV1().Secrets(ns).Get(context.Background(), values.TrustGuardConfigSync, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("TrustGuard, which the token does not cover, has a config-sync Secret: %v", err)
+	}
+	noCanary(t, saved)
+	if b, _ := os.ReadFile(saved); strings.Contains(string(b), "nti_") || !strings.Contains(string(b), "trustguard: false") {
+		t.Errorf("saved values:\n%s", b)
+	}
+
+	// Again, with the spent token: the release is there and nothing is redeemed.
+	out = ntctl(t, 0, append(cmd, "--yes")...)
+	if !strings.Contains(out, "already installed") || srv.Redeems() != 2 {
+		t.Errorf("a repeated install redeemed %d times:\n%s", srv.Redeems(), out)
+	}
+
+	// A new token adds TrustGuard to the release.
+	srv.AddInstallToken("nti_e2e-guard", api.TrustGuard)
+	out = ntctl(t, 0, append(cmd, "--yes", "--products", "trustguard", "--install-token", "nti_e2e-guard")...)
+	if !strings.Contains(out, "Added trustguard") || srv.Redeems() != 3 {
+		t.Fatalf("adding with a token redeemed %d times:\n%s", srv.Redeems(), out)
+	}
+	if got := secretValue(t, cs, ns, values.TrustGuardConfigSync, values.ConfigSyncKey); got != srv.Issued()[1].Config.ConfigSyncToken {
+		t.Error("the added product's config-sync Secret does not hold the issued token")
 	}
 }
 
