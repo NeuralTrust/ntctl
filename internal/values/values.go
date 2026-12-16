@@ -208,6 +208,45 @@ func DeploymentMode(vals map[string]any) string {
 	return "hybrid"
 }
 
+// Dedicated is the chart's mode for one product's data plane, deployed by a
+// controller into a cluster that already runs that product's control plane.
+// ntctl does not install it, but reads it: status, doctor and support-bundle.
+const Dedicated = "dedicated"
+
+// DialsControlPlane reports whether these values deploy a data plane that
+// dials a control plane running elsewhere: hybrid (NeuralTrust's, or a
+// central one) or dedicated (the control plane of the cluster it runs in).
+// The chart treats both alike for products (opt-in) and config sync.
+func DialsControlPlane(vals map[string]any) bool {
+	return IsDataPlaneMode(DeploymentMode(vals))
+}
+
+// IsDataPlaneMode is DialsControlPlane for a mode already read.
+func IsDataPlaneMode(mode string) bool {
+	return mode == "hybrid" || mode == Dedicated
+}
+
+// ConfigSyncEndpoints lists the config-sync endpoints a dedicated data plane's
+// products dial, as "<product> <endpoint>", for the products it deploys that
+// set one.
+func ConfigSyncEndpoints(vals map[string]any) []string {
+	var out []string
+	for _, p := range Installed(vals) {
+		root := p
+		switch p {
+		case "trustgate":
+			root = "agentgateway"
+		case "trustguard":
+		default:
+			continue
+		}
+		if ep, _ := Get(vals, root, "configSync", "endpoint").(string); ep != "" {
+			out = append(out, p+" "+ep)
+		}
+	}
+	return out
+}
+
 // ConsoleHost returns the host the chart serves the control-plane app on, as
 // its ingress helper picks it: the component's host, else <hostPrefix>.<domain>.
 func ConsoleHost(vals map[string]any) string {
@@ -231,14 +270,19 @@ func InlineAdminPassword(vals map[string]any) bool {
 }
 
 // Installed lists the products the chart deploys for these values, by the
-// chart's own rule: dataPlane, and any product in hybrid, is on only when its
-// flag is true; trustgate and trustguard in external and saas are on unless
-// their flag is false. Charts before 4.5.1 also deployed an unset dataPlane in
-// external and saas; KeepDataPlane pins it on when such a release upgrades.
+// chart's own rule: dataPlane, and any product in hybrid and dedicated, is on
+// only when its flag is true; trustgate and trustguard in external and saas
+// are on unless their flag is false; dedicated never deploys dataPlane.
+// Charts before 4.5.1 also deployed an unset dataPlane in external and saas;
+// KeepDataPlane pins it on when such a release upgrades.
 func Installed(vals map[string]any) []string {
-	optIn := DeploymentMode(vals) == "hybrid"
+	optIn := DialsControlPlane(vals)
+	dedicated := DeploymentMode(vals) == Dedicated
 	var out []string
 	for _, p := range Products {
+		if dedicated && p == "dataPlane" {
+			continue
+		}
 		on, set := Get(vals, "global", "products", p).(bool)
 		if ((optIn || p == "dataPlane") && on) || (!optIn && p != "dataPlane" && (on || !set)) {
 			out = append(out, p)
@@ -259,10 +303,13 @@ func OperationalTelemetry(vals map[string]any) (on, set bool) {
 // where it goes. A hybrid install sends it to the control plane it dials:
 // NeuralTrust's, or the customer's own when global.controlPlane.domain points
 // at a central control plane. In hybrid, support telemetry turns it on too, as
-// the chart does. Other modes send it to the install's in-cluster collector.
+// the chart does. A dedicated plane sends it to its cluster's collector,
+// global.clickstack.endpoint. Other modes send it to the install's in-cluster
+// collector.
 func TelemetryState(vals map[string]any) string {
 	on, _ := OperationalTelemetry(vals)
-	hybrid := DeploymentMode(vals) == "hybrid"
+	mode := DeploymentMode(vals)
+	hybrid := mode == "hybrid"
 	if support, _ := SupportTelemetry(vals); hybrid && support {
 		on = true
 	}
@@ -271,6 +318,8 @@ func TelemetryState(vals map[string]any) string {
 		return "off"
 	case hybrid:
 		return "on, sent to " + telemetryDestination(vals)
+	case mode == Dedicated:
+		return "on, sent to " + clusterCollector(vals)
 	default:
 		return "on, sent to your in-cluster collector"
 	}

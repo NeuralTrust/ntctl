@@ -213,6 +213,9 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if err != nil {
 		return err
 	}
+	if values.DeploymentMode(files) == values.Dedicated && values.Get(files, "global", "deploymentMode") != nil {
+		return errDedicatedInstall
+	}
 	answers, err := ask(ctx, in, out, cs, cluster, &o, f, files)
 	if err != nil {
 		return err
@@ -442,12 +445,30 @@ To connect a data plane that runs elsewhere:
 // describeMode says in words where the control plane of a mode runs.
 func describeMode(mode string) string {
 	switch mode {
+	case values.Dedicated:
+		return "dedicated (one product's data plane, next to the control plane it dials in this cluster)"
 	case "external":
 		return "external (everything runs in this cluster; nothing leaves it)"
 	case "saas":
 		return "saas (this cluster is a control plane for data planes elsewhere)"
 	}
 	return mode + " (NeuralTrust hosts the control plane; this cluster runs the data plane)"
+}
+
+// errDedicatedInstall refuses to install a dedicated data plane: those are
+// created by a controller in the cluster that runs their control plane.
+var errDedicatedInstall = errors.New("ntctl does not install dedicated data planes (global.deploymentMode: dedicated): " +
+	"the controller of the cluster that runs their control plane creates them. For a data plane that dials NeuralTrust, use hybrid")
+
+// notDedicated refuses to change a dedicated release: the controller that
+// created it owns its values, and would put back anything ntctl changed.
+// Reading it (status, doctor, support-bundle) is fine.
+func notDedicated(release, ns string, current map[string]any) error {
+	if values.DeploymentMode(current) != values.Dedicated {
+		return nil
+	}
+	return fmt.Errorf("release %q in namespace %q is a dedicated data plane (global.deploymentMode: dedicated): the controller that created it owns its values, so change it there, not with ntctl. "+
+		"`ntctl status`, `ntctl doctor` and `ntctl support-bundle` work on it", release, ns)
 }
 
 // sameMode refuses a --mode other than the release's: where the control

@@ -26,6 +26,9 @@ func (o *opts) addProducts(ctx context.Context, in *prompt.Prompter, out io.Writ
 	if err := interrupted(rel, o.kube.Namespace); err != nil {
 		return err
 	}
+	if err := notDedicated(o.release, o.kube.Namespace, rel.Config); err != nil {
+		return err
+	}
 	if failed(rel) {
 		return fmt.Errorf("release %q in namespace %q is installed but revision %d failed, so nothing is added to it: %s", o.release, o.kube.Namespace, rel.Version, fixThenUpgrade)
 	}

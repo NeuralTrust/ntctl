@@ -422,6 +422,8 @@ func TestRerenderedCredentials(t *testing.T) {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "platform-secrets", Namespace: ns, Labels: labels, Annotations: ann}}
 	}
 	app := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "control-plane-app", Namespace: ns}}
+	dedicated := rel(rcommon.StatusDeployed, "")
+	dedicated.Config = map[string]any{"global": map[string]any{"deploymentMode": "dedicated"}}
 	cases := map[string]struct {
 		rel     *release.Release
 		objs    []runtime.Object
@@ -429,6 +431,7 @@ func TestRerenderedCredentials(t *testing.T) {
 		fixHint string
 	}{
 		"hybrid under Argo":           {nil, []runtime.Object{shared(helmLabels, argo)}, true, "generator.enabled: true"},
+		"dedicated under Argo":        {dedicated, []runtime.Object{shared(helmLabels, argo)}, true, "hybrid or dedicated"},
 		"external under Argo":         {nil, []runtime.Object{shared(helmLabels, argo), app}, true, "3.10 or later"},
 		"applied without a release":   {nil, []runtime.Object{shared(helmLabels, nil)}, true, ""},
 		"a Helm release, no Argo":     {rel(rcommon.StatusDeployed, ""), []runtime.Object{shared(helmLabels, nil)}, false, ""},

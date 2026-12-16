@@ -208,7 +208,9 @@ func datastoreLogin(lines []string, cr creds) (store string, matched []string, f
 // seen before, or "" when none matches. lines are read whole; the fix never
 // quotes them. env is the container's literal environment, for the
 // addresses a fix can name; cr says which Secrets hold its credentials.
-func knownCause(lines []string, env map[string]string, cr creds) string {
+// dedicated is a dedicated data plane: its controller, not ntctl, sets its
+// token and the config-sync endpoint it dials.
+func knownCause(lines []string, env map[string]string, cr creds, dedicated bool) string {
 	text := strings.Join(lines, "\n")
 	has := func(subs ...string) bool {
 		for _, s := range subs {
@@ -226,6 +228,10 @@ func knownCause(lines []string, env map[string]string, cr creds) string {
 			at = ep
 		}
 		secret := cr.where("the product's config-sync token Secret", "", "", "CONFIG_SYNC_TOKEN")
+		if dedicated {
+			return fmt.Sprintf("Config sync at %s refuses this data plane's token, read from %s. A dedicated plane's token and endpoint are set by the controller that created the release: "+
+				"check that the token was issued for this instance by that control plane, then restart the workload.", at, secret)
+		}
 		// A refused token proves only that this control plane does not
 		// accept it, not why: most often it is wrong or revoked.
 		return fmt.Sprintf("Config sync at %s refuses this data plane's token. Either the token is wrong: mistyped, cut short, revoked, "+
@@ -240,6 +246,10 @@ func knownCause(lines []string, env map[string]string, cr creds) string {
 		// gRPC reports a name that does not resolve as a resolver that
 		// produced zero addresses.
 		if ep := env["CONFIG_SYNC_GRPC_ENDPOINT"]; ep != "" && has("configsync") {
+			if dedicated {
+				return fmt.Sprintf("The cluster cannot resolve %s, where the data plane fetches its configuration. "+
+					"A dedicated plane dials its control plane's config sync inside this cluster: check that the Service exists and that the controller that created the release set the endpoint right.", ep)
+			}
 			return fmt.Sprintf("The cluster cannot resolve %s, where the data plane fetches its configuration. "+
 				"It must resolve and be reachable from inside the cluster, not only from your machine: a name served only by a VPN such as Twingate "+
 				"resolves for its clients, never for pods. Publish it in DNS the cluster uses, or point the data plane at a control plane the cluster reaches "+

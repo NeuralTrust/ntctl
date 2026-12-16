@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NeuralTrust/ntctl/internal/secrets"
 	"github.com/NeuralTrust/ntctl/internal/values"
 )
 
@@ -51,6 +52,21 @@ func TestManagedSecretsFollowProducts(t *testing.T) {
 	}
 	if _, ok := got[values.TrustGuardEnrolment]; !ok || !referenced(vals, values.TrustGuardEnrolment) {
 		t.Error("TrustGuard enrolment Secret not planned")
+	}
+}
+
+// TestDedicatedTakesNoNeuralTrustToken: a dedicated plane's config sync reads
+// the Secret its controller names, so ntctl plans only the pull secret, even
+// with products on and support telemetry pointed at ntctl's Secret.
+func TestDedicatedTakesNoNeuralTrustToken(t *testing.T) {
+	vals := map[string]any{"global": map[string]any{
+		"deploymentMode": "dedicated",
+		"products":       map[string]any{"trustgate": true, "trustguard": false},
+		"observability":  map[string]any{"supportTelemetry": map[string]any{"enabled": true, "enrolment": map[string]any{"existingSecret": values.SupportTelemetrySecret}}},
+	}}
+	got := managedSecrets(vals)
+	if len(got) != 1 || got[secrets.PullSecret] == nil {
+		t.Errorf("managedSecrets = %v, want only the pull secret", got)
 	}
 }
 

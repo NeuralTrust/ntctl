@@ -155,6 +155,11 @@ func runUpgrade(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if err := interrupted(rel, o.kube.Namespace); err != nil {
 		return err
 	}
+	if rel != nil {
+		if err := notDedicated(o.release, o.kube.Namespace, rel.Config); err != nil {
+			return err
+		}
+	}
 	// Without a release, applyChange says so.
 	plan := &changePlan{consoles: &consolePlan{}}
 	if rel != nil {

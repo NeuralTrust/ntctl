@@ -358,6 +358,13 @@ install, ntctl prints the DNS records data planes dial (`databridge.`,
 `agentgateway-configsync.`, `trustguard-configsync.`) and the steps to connect
 one. The mode of an install cannot change in place.
 
+The chart has a fourth mode, `dedicated`: one product's data plane, created by
+a controller in a cluster that already runs that product's control plane.
+ntctl does not install or change those releases, since their controller owns
+their values and would put back anything ntctl changed. `ntctl status`,
+`ntctl doctor` and `ntctl support-bundle` work on them: status shows the
+config-sync endpoint the plane dials.
+
 ## Commands
 
 | Command | What it does |
