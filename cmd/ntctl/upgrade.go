@@ -155,20 +155,24 @@ func runUpgrade(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if err := interrupted(rel, o.kube.Namespace); err != nil {
 		return err
 	}
+	if rel != nil {
+		if err := notDedicated(o.release, o.kube.Namespace, rel.Config); err != nil {
+			return err
+		}
+	}
 	// Without a release, applyChange says so.
 	plan := &changePlan{consoles: &consolePlan{}}
 	if rel != nil {
-		var sess *session
+		origin := tokenOrigin{org: org, pick: map[api.Product]string{api.TrustGate: gate, api.TrustGuard: guard}}
 		// Only an added product needs the console.
 		if o.products != "" {
-			if sess, err = openSession(); errors.Is(err, auth.ErrNotLoggedIn) {
-				sess = nil
+			if origin.sess, err = openSession(); errors.Is(err, auth.ErrNotLoggedIn) {
+				origin.sess = nil
 			} else if err != nil {
 				return err
 			}
 		}
-		pick := map[api.Product]string{api.TrustGate: gate, api.TrustGuard: guard}
-		if plan, err = o.planChange(ctx, in, out, rel, remove, sess, org, pick, false, f.dryRun); err != nil {
+		if plan, err = o.planChange(ctx, in, out, rel, remove, origin, false, f.dryRun); err != nil {
 			return err
 		}
 	}
@@ -181,13 +185,12 @@ func runUpgrade(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 
 // changePlan is an upgrade's product change, settled before the cluster is
 // checked: what turns on and off, the token Secrets the added products need,
-// and the console instances those tokens come from.
+// and where those tokens come from.
 type changePlan struct {
 	change   productChange
 	create   []*corev1.Secret
 	need     map[api.Product][]secrets.Spec
-	sess     *session
-	consoles *consolePlan
+	consoles tokenSource
 	// replace overwrites token Secrets that already exist (install's
 	// --replace-secrets).
 	replace bool
@@ -198,7 +201,7 @@ type changePlan struct {
 // state. Operational telemetry is settled as upgradeTelemetry says. The added
 // products' tokens are asked for now, so the checks see their Secrets; a dry
 // run asks for none.
-func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Writer, rel *release.Release, remove string, sess *session, org string, pick map[api.Product]string, replace, dryRun bool) (*changePlan, error) {
+func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Writer, rel *release.Release, remove string, origin tokenOrigin, replace, dryRun bool) (*changePlan, error) {
 	if err := o.sameMode(rel.Config); err != nil {
 		return nil, err
 	}
@@ -210,7 +213,7 @@ func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Write
 		return nil, err
 	}
 	base := reuse(rel.Config, files)
-	c := &changePlan{sess: sess, consoles: &consolePlan{}, replace: replace}
+	c := &changePlan{consoles: &consolePlan{}, replace: replace}
 	if c.change, err = o.changeProducts(base, remove); err != nil {
 		return nil, err
 	}
@@ -252,11 +255,11 @@ func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Write
 	if err != nil {
 		return nil, err
 	}
-	if c.create, c.need, err = tokenSecrets(ctx, in, out, cs, o.kube.Namespace, sess, reuse(base, o.extra), c.change.add, replace, dryRun); err != nil {
+	if c.create, c.need, err = tokenSecrets(ctx, in, out, cs, o.kube.Namespace, origin.fromNeuralTrust(), reuse(base, o.extra), c.change.add, replace, dryRun); err != nil {
 		return nil, err
 	}
 	c.create = appendSecret(c.create, supportSecret)
-	if c.consoles, err = planConsole(ctx, in, out, sess, org, c.need, pick, instanceName(base, o.release)); err != nil {
+	if c.consoles, err = origin.plan(ctx, in, out, c.need, instanceName(base, o.release)); err != nil {
 		return nil, err
 	}
 	// The release keeps the control plane it dials; tokens from a console
@@ -265,7 +268,7 @@ func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Write
 	if o.controlPlane != "" {
 		target = values.Merge(target, values.ControlPlaneValues(o.controlPlane))
 	}
-	if _, err := pointAtConsole(target, c.consoles.controlPlane, false); err != nil {
+	if _, err := pointAtConsole(target, c.consoles.expectedControlPlane(), false); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -340,7 +343,7 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 			return nil, err
 		}
 	}
-	issued, err := c.consoles.issue(ctx, out, c.sess, o.kube.Namespace)
+	issued, err := c.consoles.issue(ctx, out, o.kube.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +390,7 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 		return nil, fmt.Errorf("upgrade failed (%w); there was no earlier working revision to roll back to, so it was left in place: %s", upErr, fixThenUpgrade)
 	}
 	vals := reuse(p.current.Config, p.values)
-	c.consoles.finalize(ctx, out, c.sess, vals)
+	c.consoles.finalize(ctx, out, vals)
 	fmt.Fprintln(out, "\nUpgraded.")
 	return vals, nil
 }

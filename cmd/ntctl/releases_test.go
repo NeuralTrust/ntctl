@@ -52,7 +52,7 @@ func TestAddProductsOnAReleaseThatIsNotRunning(t *testing.T) {
 		o := opts{products: "trustgate", release: "neuraltrust-platform"}
 		o.kube.Namespace = "neuraltrust"
 		in := prompt.New(context.Background(), strings.NewReader(""), &out, false)
-		err := o.addProducts(context.Background(), in, &out, installFlags{}, nil, withStatus(installed(gateOnly()), st))
+		err := o.addProducts(context.Background(), in, &out, installFlags{}, tokenOrigin{}, withStatus(installed(gateOnly()), st))
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", st, err, want)
 		}

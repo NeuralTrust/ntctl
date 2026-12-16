@@ -59,6 +59,11 @@ type Input struct {
 	Now func() time.Time
 }
 
+// dedicated reports whether the release is a dedicated data plane.
+func dedicated(in Input) bool {
+	return in.Current != nil && values.DeploymentMode(in.Current.Config) == values.Dedicated
+}
+
 func (in Input) now() time.Time {
 	if in.Now != nil {
 		return in.Now()
@@ -248,7 +253,9 @@ func rerendered(ctx context.Context, in Input) (*preflight.Result, error) {
 	fix := "Upgrade to a chart that runs the secrets generator (3.10 or later), which takes the live values over once and never renders them again. " +
 		"`ntctl upgrade --secrets-generator` does the same for a release Helm applies."
 	if _, err := in.Clientset.AppsV1().Deployments(in.Namespace).Get(ctx, "control-plane-app", metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		fix = "Set global.secrets.generator.enabled: true, and keep it: the generator then takes the live values over once and never renders them again. " +
+		// No console here: a hybrid or dedicated data plane, where the
+		// generator is opt-in.
+		fix = "This is a data plane (hybrid or dedicated). Set global.secrets.generator.enabled: true, and keep it: the generator then takes the live values over once and never renders them again. " +
 			"It runs in the control-plane app image, so a registry mirror must carry that image too."
 	}
 	return &preflight.Result{
@@ -507,7 +514,7 @@ func podFindings(ctx context.Context, in Input, pods []corev1.Pod, stale map[str
 								"`kubectl logs -n %s %s -c %s --previous` shows anything it wrote since; `ntctl support-bundle` collects the logs and events for NeuralTrust support.",
 								in.Namespace, p.Name, c.Name)
 						}
-						if fix := knownCause(logs, env(p, c.Name), credsOf(p, c.Name)); fix != "" {
+						if fix := knownCause(logs, env(p, c.Name), credsOf(p, c.Name), dedicated(in)); fix != "" {
 							g.r.Fix = fix
 						}
 						if store, _, _ := datastoreLogin(logs, credsOf(p, c.Name)); store != "" {
@@ -527,7 +534,7 @@ func podFindings(ctx context.Context, in Input, pods []corev1.Pod, stale map[str
 					events := filter(eventsFor(ctx, in, "Pod", p.Name), "Unhealthy: Readiness probe failed", "Unhealthy: Startup probe failed")
 					raw = lastLogs(ctx, in, p.Name, c.Name, false, 200)
 					g.r.Detail = append(events, notableLines(raw, int(in.LogLines))...)
-					fix := knownCause(raw, env(p, c.Name), credsOf(p, c.Name))
+					fix := knownCause(raw, env(p, c.Name), credsOf(p, c.Name), dedicated(in))
 					if fix != "" {
 						g.r.Fix = fix
 					}

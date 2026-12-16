@@ -25,9 +25,10 @@ func DataPlaneOptIn(v string) bool {
 
 // dataPlaneImplicit reports whether vals run data-plane-api on a chart older
 // than dataPlaneOptInSince only because the flag is unset: external and saas
-// deployed every product unless its flag was false.
+// deployed every product unless its flag was false. Hybrid and dedicated
+// never did.
 func dataPlaneImplicit(vals map[string]any) bool {
-	if DeploymentMode(vals) == "hybrid" {
+	if DialsControlPlane(vals) {
 		return false
 	}
 	_, set := Get(vals, "global", "products", "dataPlane").(bool)

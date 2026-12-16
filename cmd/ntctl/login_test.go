@@ -280,14 +280,14 @@ func TestIssuedControlPlane(t *testing.T) {
 	srv.ControlPlane = "dev.example.com"
 	ctx := context.Background()
 	var out bytes.Buffer
-	plan := &consolePlan{org: "org-1", instances: []*consoleInstance{
+	plan := &consolePlan{sess: s, org: "org-1", instances: []*consoleInstance{
 		{product: api.TrustGate, specs: secrets.TokenSpecs([]string{"trustgate"}), newName: "a"},
 		{product: api.TrustGuard, specs: secrets.TokenSpecs([]string{"trustguard"}), newName: "b"},
 	}}
 	if d, err := plan.issuedControlPlane(); err != nil || d != "" {
 		t.Fatalf("before issue: %q, %v", d, err)
 	}
-	if _, err := plan.issue(ctx, &out, s, "neuraltrust"); err != nil {
+	if _, err := plan.issue(ctx, &out, "neuraltrust"); err != nil {
 		t.Fatal(err)
 	}
 	if d, err := plan.issuedControlPlane(); err != nil || d != "dev.example.com" {

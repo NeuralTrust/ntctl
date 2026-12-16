@@ -526,3 +526,21 @@ func TestAskEmail(t *testing.T) {
 		t.Errorf("none: %+v, %v", e, err)
 	}
 }
+
+// TestDedicatedIsReadNotChanged: a dedicated release reads as a data plane,
+// and ntctl refuses to change it, since its controller owns its values.
+func TestDedicatedIsReadNotChanged(t *testing.T) {
+	if got := describeMode("dedicated"); !strings.HasPrefix(got, "dedicated (one product's data plane") {
+		t.Errorf("describeMode = %q", got)
+	}
+	ded := map[string]any{"global": map[string]any{"deploymentMode": "dedicated"}}
+	err := notDedicated("plane-1", "tenant-a", ded)
+	if err == nil || !strings.Contains(err.Error(), "controller that created it") || !strings.Contains(err.Error(), "ntctl doctor") {
+		t.Errorf("notDedicated = %v", err)
+	}
+	for _, mode := range []string{"", "hybrid", "external", "saas"} {
+		if err := notDedicated("r", "ns", map[string]any{"global": map[string]any{"deploymentMode": mode}}); err != nil {
+			t.Errorf("mode %q refused: %v", mode, err)
+		}
+	}
+}

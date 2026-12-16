@@ -97,7 +97,7 @@ func TestKnownCause(t *testing.T) {
 		"all good": "",
 	}
 	for line, want := range cases {
-		got := knownCause([]string{line}, ep, creds{})
+		got := knownCause([]string{line}, ep, creds{}, false)
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("knownCause(%q) = %q, want it to contain %q", line, got, want)
 		}
@@ -110,7 +110,7 @@ func TestKnownCause(t *testing.T) {
 func TestRefusedTokenFix(t *testing.T) {
 	ep := map[string]string{"CONFIG_SYNC_GRPC_ENDPOINT": "agentgateway-configsync.neuraltrust.ai:443"}
 	cr := creds{vars: map[string]string{"CONFIG_SYNC_TOKEN": "Secret agentgateway-config-sync (key CONFIG_SYNC_TOKEN)"}}
-	got := knownCause([]string{"ERROR configsync: rpc error: code = Unauthenticated desc = missing or invalid config-sync token"}, ep, cr)
+	got := knownCause([]string{"ERROR configsync: rpc error: code = Unauthenticated desc = missing or invalid config-sync token"}, ep, cr, false)
 	for _, want := range []string{"Either the token is wrong", "revoked", "Secret agentgateway-config-sync (key CONFIG_SYNC_TOKEN)", "Or the token comes from the console of another control plane", "--control-plane"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("fix should contain %q:\n%s", want, got)
@@ -118,6 +118,28 @@ func TestRefusedTokenFix(t *testing.T) {
 	}
 	if strings.Contains(got, "the token was issued by the console of another control plane") {
 		t.Errorf("fix asserts another control plane as the cause:\n%s", got)
+	}
+}
+
+// TestDedicatedFixesNameTheController: a dedicated plane's token and
+// endpoint come from the controller that created it, so its fixes never send
+// the operator to the console or to `ntctl upgrade`.
+func TestDedicatedFixesNameTheController(t *testing.T) {
+	ep := map[string]string{"CONFIG_SYNC_GRPC_ENDPOINT": "trustgate-control-plane.control.svc.cluster.local:50051"}
+	cr := creds{vars: map[string]string{"CONFIG_SYNC_TOKEN": "Secret plane-1-credentials (key CONFIG_SYNC_TOKEN)"}}
+	for line, want := range map[string]string{
+		"ERROR configsync: rpc error: code = Unauthenticated desc = missing or invalid config-sync token":     "Secret plane-1-credentials",
+		"ERROR configsync: rpc error: code = Unavailable desc = name resolver error: produced zero addresses": "inside this cluster",
+	} {
+		got := knownCause([]string{line}, ep, cr, true)
+		if !strings.Contains(got, want) || !strings.Contains(got, "controller that created the release") {
+			t.Errorf("knownCause(%q) = %q, want it to name %q and the controller", line, got, want)
+		}
+		for _, never := range []string{"ntctl upgrade", "--control-plane", "console"} {
+			if strings.Contains(got, never) {
+				t.Errorf("knownCause(%q) = %q, should not mention %q", line, got, never)
+			}
+		}
 	}
 }
 

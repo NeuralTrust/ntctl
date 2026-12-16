@@ -17,6 +17,7 @@ import (
 
 	"github.com/NeuralTrust/ntctl/internal/api"
 	"github.com/NeuralTrust/ntctl/internal/auth"
+	"github.com/NeuralTrust/ntctl/internal/config"
 	"github.com/NeuralTrust/ntctl/internal/detect"
 	"github.com/NeuralTrust/ntctl/internal/gatewayapi"
 	"github.com/NeuralTrust/ntctl/internal/helm"
@@ -88,6 +89,13 @@ Signed in with ntctl login, the TrustGate and TrustGuard tokens come from the
 console instead: install creates a private instance for each product, or uses
 the one named with --trustgate-instance / --trustguard-instance.
 
+With an install token minted in the console (--install-token, or
+NT_INSTALL_TOKEN), no sign-in is needed: install redeems it once you confirm,
+after the cluster checks pass, and takes the tokens of the instances it names.
+The token is single-use. Without --products, the install keeps the products
+the token covers. --region (eu or us) or --app-url names the console that
+minted it; the default is eu.
+
 With --secrets-mode print, ntctl asks and checks as usual but changes nothing:
 it saves the values and prints the kubectl commands that create the Secrets,
 with <…> placeholders for every credential. Run them yourself, then run
@@ -113,6 +121,9 @@ type installFlags struct {
 	// NT_FIREWALL_JWT or the trustguard-firewall Secret is there, else asks,
 	// or takes in-cluster with a warning without a terminal.
 	firewall string
+	// installToken, region and appURL are --install-token and the console
+	// that minted it.
+	installToken, region, appURL string
 }
 
 func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writer) error {
@@ -133,11 +144,24 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	fs.StringVar(&f.org, "org", "", "signed in: organization ID (default: the selected one)")
 	fs.StringVar(&gate, "trustgate-instance", "", "signed in: ID or name of the private TrustGate to install (default: create one)")
 	fs.StringVar(&guard, "trustguard-instance", "", "signed in: ID or name of the private TrustGuard to install (default: create one)")
+	fs.StringVar(&f.installToken, "install-token", "", "install token minted in the console ("+api.InstallTokenPrefix+"…): no sign-in needed; redeemed once you confirm (env NT_INSTALL_TOKEN)")
+	fs.StringVar(&f.region, "region", "", "with --install-token: the region of the console that minted it, "+strings.Join(config.RegionNames(), " or ")+" (default "+config.DefaultRegion+")")
+	fs.StringVar(&f.appURL, "app-url", "", "with --install-token: the console's URL, instead of the region's (for a dev or self-hosted console)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	f.instances[api.TrustGate], f.instances[api.TrustGuard] = gate, guard
+	install, err := installTokenFlags(f.installToken, f.region, f.appURL)
+	if err != nil {
+		return err
+	}
+	f.installToken = ""
+	if install != nil {
+		f.installToken = install.token
+	}
 	switch {
+	case install != nil && (f.org != "" || gate != "" || guard != ""):
+		return errors.New("--org, --trustgate-instance and --trustguard-instance are for a signed-in install; an install token already names its organization and instances")
 	case f.secretsMode != "kubernetes" && f.secretsMode != "print":
 		return fmt.Errorf("--secrets-mode must be kubernetes or print, not %q", f.secretsMode)
 	case f.print() && f.saveValues == "":
@@ -148,13 +172,19 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		return fmt.Errorf("--firewall must be %s or %s, not %q", firewallInCluster, firewallHosted, f.firewall)
 	}
 	in := prompt.New(ctx, stdin, out, !f.yes)
-	sess, err := openSession()
-	switch {
-	case errors.Is(err, auth.ErrNotLoggedIn):
-		sess = nil
-	case err != nil:
-		return err
+	// An install token wins over a saved sign-in: its tokens are the ones
+	// the operator brought for this install.
+	var sess *session
+	if install == nil {
+		sess, err = openSession()
+		switch {
+		case errors.Is(err, auth.ErrNotLoggedIn):
+			sess = nil
+		case err != nil:
+			return err
+		}
 	}
+	origin := tokenOrigin{sess: sess, install: install, org: f.org, pick: f.instances}
 	ns := o.kube.Namespace
 
 	cs, dyn, err := o.clients()
@@ -176,21 +206,36 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if rel, err := helm.Current(cfg, o.release); err != nil {
 		return err
 	} else if rel != nil {
-		return o.addProducts(ctx, in, out, f, sess, rel)
+		return o.addProducts(ctx, in, out, f, origin, rel)
 	}
 
 	files, err := values.Files(o.kube.Settings(), o.valueFiles)
 	if err != nil {
 		return err
 	}
+	if values.DeploymentMode(files) == values.Dedicated && values.Get(files, "global", "deploymentMode") != nil {
+		return errDedicatedInstall
+	}
 	answers, err := ask(ctx, in, out, cs, cluster, &o, f, files)
 	if err != nil {
 		return err
 	}
 	o.extra = answers.Values()
-	// The chart reaches the console's region; signed in, that is known.
-	if sess != nil && sess.cfg.Region != "" && values.Get(files, "global", "saasRegion") == nil {
-		o.extra = values.Merge(o.extra, map[string]any{"global": map[string]any{"saasRegion": sess.cfg.Region}})
+	// The chart reaches the console's region; signed in or with an install
+	// token, that is known.
+	region := ""
+	switch {
+	case install != nil:
+		region = install.region
+		install.explicit = o.products != "" || values.Get(files, "global", "products") != nil
+		if have, _ := values.Get(files, "global", "saasRegion").(string); install.regionSet && have != "" && !strings.EqualFold(have, region) {
+			return fmt.Errorf("--region %s differs from global.saasRegion %s in your values; the data plane must reach the region whose console minted the install token", region, have)
+		}
+	case sess != nil:
+		region = sess.cfg.Region
+	}
+	if region != "" && values.Get(files, "global", "saasRegion") == nil {
+		o.extra = values.Merge(o.extra, map[string]any{"global": map[string]any{"saasRegion": region}})
 	}
 
 	// Everything to create, gathered before anything changes.
@@ -201,6 +246,9 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	vals, err := o.effectiveValues(installDefaults(cluster.Platform))
 	if err != nil {
 		return err
+	}
+	if m := values.DeploymentMode(vals); install != nil && m != "hybrid" {
+		return fmt.Errorf("an install token is for a hybrid data plane; a %s install takes no NeuralTrust token, so leave --install-token out", m)
 	}
 	// Chart 4.x sends TrustGuard to the hosted firewall unless told
 	// otherwise; settle where it runs before anything is checked.
@@ -218,11 +266,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if fwSecret != nil {
 		create = append(create, fwSecret)
 	}
-	regionHint := ""
-	if sess != nil {
-		regionHint = sess.cfg.Region
-	}
-	support, err := o.settleSupportTelemetry(ctx, in, out, cs, ch, vals, true, regionHint, f.replace, f.print())
+	support, err := o.settleSupportTelemetry(ctx, in, out, cs, ch, vals, true, region, f.replace, f.print())
 	if err != nil {
 		return err
 	}
@@ -232,20 +276,21 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if support.secret != nil {
 		create = append(create, support.secret)
 	}
-	// Tokens come from the environment, else from the console when signed
-	// in, else from the operator. Printed, they are placeholders.
-	tokens, need, err := tokenSecrets(ctx, in, out, cs, ns, sess, vals, enabledProducts(vals), f.replace, f.print())
+	// Tokens come from the environment, else from an install token or the
+	// console when signed in, else from the operator. Printed, they are
+	// placeholders.
+	tokens, need, err := tokenSecrets(ctx, in, out, cs, ns, origin.fromNeuralTrust(), vals, enabledProducts(vals), f.replace, f.print())
 	if err != nil {
 		return err
 	}
 	create = append(create, tokens...)
-	consoles, err := planConsole(ctx, in, out, sess, f.org, need, f.instances, instanceName(vals, o.release))
+	consoles, err := origin.plan(ctx, in, out, need, instanceName(vals, o.release))
 	if err != nil {
 		return err
 	}
 	// The console's tokens are valid only at its own control plane, which
 	// is not always the region's (a dev or self-hosted console).
-	if cp, err := pointAtConsole(vals, consoles.controlPlane, true); err != nil {
+	if cp, err := pointAtConsole(vals, consoles.expectedControlPlane(), true); err != nil {
 		return err
 	} else if cp != nil {
 		o.extra = values.Merge(orEmpty(o.extra), cp)
@@ -295,16 +340,28 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		}
 	}
 
+	// Tokens first: a refused install token leaves nothing behind.
+	issued, err := consoles.issue(ctx, out, ns)
+	if err != nil {
+		return err
+	}
 	if created, err := secrets.Namespace(ctx, p.cs, ns); err != nil {
 		return err
 	} else if created {
 		fmt.Fprintf(out, "Created namespace %s\n", ns)
 	}
-	issued, err := consoles.issue(ctx, out, sess, ns)
-	if err != nil {
-		return err
-	}
 	create = append(create, issued...)
+	// An install token chooses the products when the operator did not.
+	if left := consoles.leftOut(); len(left) > 0 {
+		values.Merge(p.values, values.ProductDelta(p.values, nil, left))
+		fmt.Fprintf(out, "The install token does not cover %s, so it is left out; installing %s.\n", strings.Join(left, ", "), strings.Join(values.Installed(p.values), ", "))
+	}
+	if rv, err := settleRegion(consoles, install, files, p.values); err != nil {
+		return err
+	} else if rv != nil {
+		values.Merge(p.values, rv)
+		fmt.Fprintf(out, "The install token was issued in region %s; the data plane reaches that region.\n", values.Get(rv, "global", "saasRegion"))
+	}
 	// The console says where its tokens are valid; that wins over the guess
 	// made from its URL.
 	if d, err := consoles.issuedControlPlane(); err != nil {
@@ -350,7 +407,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		return fmt.Errorf("install did not complete: %w\nThe resources were kept so you can see what failed: %s", installErr, fixThenUpgrade)
 	}
 	fmt.Fprintln(out)
-	consoles.finalize(ctx, out, sess, p.values)
+	consoles.finalize(ctx, out, p.values)
 	fmt.Fprintln(out, installedMessage(p.values, needDNS))
 	return nil
 }
@@ -388,12 +445,30 @@ To connect a data plane that runs elsewhere:
 // describeMode says in words where the control plane of a mode runs.
 func describeMode(mode string) string {
 	switch mode {
+	case values.Dedicated:
+		return "dedicated (one product's data plane, next to the control plane it dials in this cluster)"
 	case "external":
 		return "external (everything runs in this cluster; nothing leaves it)"
 	case "saas":
 		return "saas (this cluster is a control plane for data planes elsewhere)"
 	}
 	return mode + " (NeuralTrust hosts the control plane; this cluster runs the data plane)"
+}
+
+// errDedicatedInstall refuses to install a dedicated data plane: those are
+// created by a controller in the cluster that runs their control plane.
+var errDedicatedInstall = errors.New("ntctl does not install dedicated data planes (global.deploymentMode: dedicated): " +
+	"the controller of the cluster that runs their control plane creates them. For a data plane that dials NeuralTrust, use hybrid")
+
+// notDedicated refuses to change a dedicated release: the controller that
+// created it owns its values, and would put back anything ntctl changed.
+// Reading it (status, doctor, support-bundle) is fine.
+func notDedicated(release, ns string, current map[string]any) error {
+	if values.DeploymentMode(current) != values.Dedicated {
+		return nil
+	}
+	return fmt.Errorf("release %q in namespace %q is a dedicated data plane (global.deploymentMode: dedicated): the controller that created it owns its values, so change it there, not with ntctl. "+
+		"`ntctl status`, `ntctl doctor` and `ntctl support-bundle` work on it", release, ns)
 }
 
 // sameMode refuses a --mode other than the release's: where the control
@@ -482,7 +557,8 @@ func ask(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.
 	if mode != "hybrid" && o.products != "" {
 		return a, fmt.Errorf("--products applies to hybrid installs; %s installs run TrustGate and TrustGuard, and --data-plane-api adds data-plane-api", mode)
 	}
-	if mode == "hybrid" && o.products == "" && !set("global", "products") && in.Interactive {
+	// With an install token, the token chooses the products.
+	if mode == "hybrid" && o.products == "" && !set("global", "products") && in.Interactive && f.installToken == "" {
 		fmt.Fprintf(out, "Products: %s. dataPlane (data-plane-api, TrustTest red teaming) is opt-in; TrustTest may change or be removed in a future release.\n", strings.Join(values.Products, ", "))
 		for {
 			if o.products, err = in.Text("Products, comma-separated", strings.Join(values.DefaultProducts, ",")); err != nil {

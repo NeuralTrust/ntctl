@@ -28,10 +28,60 @@ type consoleInstance struct {
 	cfg *api.InstallConfig
 }
 
+// tokenSource is where the product tokens a run takes from NeuralTrust come
+// from, settled before anything changes: the console ntctl is signed in to
+// (consolePlan) or an install token (redeemPlan). Nothing is issued until the
+// operator confirms.
+type tokenSource interface {
+	// expectedControlPlane is the control-plane domain the tokens are
+	// expected to be valid at, before any is issued; "" when unknown.
+	expectedControlPlane() string
+	// describe prints the install summary lines.
+	describe(out io.Writer)
+	// issue fetches the tokens and returns them as the Secrets to create.
+	issue(ctx context.Context, out io.Writer, ns string) ([]*corev1.Secret, error)
+	// issuedControlPlane is the control-plane domain the issued tokens are
+	// valid at, as NeuralTrust reports it; "" when it reports none.
+	issuedControlPlane() (string, error)
+	// issuedRegion is the NeuralTrust region the tokens were issued in, ""
+	// when not reported.
+	issuedRegion() string
+	// leftOut are the planned products issue left out, because NeuralTrust
+	// issued no tokens for them.
+	leftOut() []string
+	// finalize records, or says where to record, the installed endpoints.
+	finalize(ctx context.Context, out io.Writer, vals map[string]any)
+}
+
+// tokenOrigin is where the tokens a run needs come from when the
+// environment does not hold them: an install token, else the console ntctl
+// is signed in to. With neither, the operator types them.
+type tokenOrigin struct {
+	sess    *session
+	install *installToken
+	// org and pick are --org and --trustgate-instance /
+	// --trustguard-instance, for the signed-in console.
+	org  string
+	pick map[api.Product]string
+}
+
+// fromNeuralTrust reports whether tokens not in the environment come from
+// NeuralTrust rather than from the operator.
+func (t tokenOrigin) fromNeuralTrust() bool { return t.sess != nil || t.install != nil }
+
+// plan settles where each product in need takes its tokens from.
+func (t tokenOrigin) plan(ctx context.Context, in *prompt.Prompter, out io.Writer, need map[api.Product][]secrets.Spec, defaultName string) (tokenSource, error) {
+	if t.install != nil {
+		return t.install.plan(need), nil
+	}
+	return planConsole(ctx, in, out, t.sess, t.org, need, t.pick, defaultName)
+}
+
 // consolePlan is where the tokens the console issues for a run come from: the
 // organization and, per product, its private instance. It is empty when no
 // token comes from the console.
 type consolePlan struct {
+	sess         *session
 	org, orgName string
 	instances    []*consoleInstance
 	// controlPlane is the control-plane domain the console's tokens are
@@ -43,7 +93,7 @@ type consolePlan struct {
 // planConsole settles the consolePlan for the products in need. Nothing is
 // created: that waits until the operator confirms.
 func planConsole(ctx context.Context, in *prompt.Prompter, out io.Writer, s *session, orgFlag string, need map[api.Product][]secrets.Spec, pick map[api.Product]string, defaultName string) (*consolePlan, error) {
-	c := &consolePlan{}
+	c := &consolePlan{sess: s}
 	if len(need) == 0 {
 		return c, nil
 	}
@@ -61,6 +111,12 @@ func planConsole(ctx context.Context, in *prompt.Prompter, out io.Writer, s *ses
 	c.controlPlane, _ = values.ControlPlaneFromConsole(s.cfg.AppURL)
 	return c, nil
 }
+
+func (c *consolePlan) expectedControlPlane() string { return c.controlPlane }
+
+func (c *consolePlan) issuedRegion() string { return "" }
+
+func (c *consolePlan) leftOut() []string { return nil }
 
 // issuedControlPlane is the control-plane domain the issued tokens are valid
 // at, as the console reports it, or "" when it reports none that follows the
@@ -146,10 +202,10 @@ func (c *consolePlan) describe(out io.Writer) {
 }
 
 // issue creates the new instances and returns the token Secrets to create.
-func (c *consolePlan) issue(ctx context.Context, out io.Writer, s *session, ns string) ([]*corev1.Secret, error) {
+func (c *consolePlan) issue(ctx context.Context, out io.Writer, ns string) ([]*corev1.Secret, error) {
 	var list []*corev1.Secret
 	for _, i := range c.instances {
-		l, err := i.issue(ctx, out, s, c.org, ns)
+		l, err := i.issue(ctx, out, c.sess, c.org, ns)
 		if err != nil {
 			return nil, err
 		}
@@ -159,9 +215,9 @@ func (c *consolePlan) issue(ctx context.Context, out io.Writer, s *session, ns s
 }
 
 // finalize records each instance's endpoint in the console.
-func (c *consolePlan) finalize(ctx context.Context, out io.Writer, s *session, vals map[string]any) {
+func (c *consolePlan) finalize(ctx context.Context, out io.Writer, vals map[string]any) {
 	for _, i := range c.instances {
-		i.finalize(ctx, out, s, c.org, vals)
+		i.finalize(ctx, out, c.sess, c.org, vals)
 	}
 }
 

@@ -83,11 +83,12 @@ func (c productChange) print(out io.Writer) {
 // tokenSecrets settles the token Secrets these products need that are not in
 // place yet. vals are the values the release will run with: a Secret they do
 // not point a product at is not ntctl's to create. A token comes from its
-// environment variable, else from the console when signed in (returned in
-// need, and fetched only once the operator confirms), else from the operator.
+// environment variable, else from NeuralTrust when fromNeuralTrust, through
+// the signed-in console or an install token (returned in need, and fetched
+// only once the operator confirms), else from the operator.
 // With placeholders nothing is asked and each Secret has an empty value, for a
 // printed command or a dry run.
-func tokenSecrets(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.Interface, ns string, sess *session, vals map[string]any, products []string, replace, placeholders bool) ([]*corev1.Secret, map[api.Product][]secrets.Spec, error) {
+func tokenSecrets(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.Interface, ns string, fromNeuralTrust bool, vals map[string]any, products []string, replace, placeholders bool) ([]*corev1.Secret, map[api.Product][]secrets.Spec, error) {
 	var create []*corev1.Secret
 	need := map[api.Product][]secrets.Spec{}
 	// Only a hybrid data plane dials NeuralTrust with tokens.
@@ -111,14 +112,14 @@ func tokenSecrets(ctx context.Context, in *prompt.Prompter, out io.Writer, cs ku
 			continue
 		}
 		v := strings.TrimSpace(os.Getenv(spec.Env))
-		if v == "" && sess != nil {
+		if v == "" && fromNeuralTrust {
 			need[api.Product(spec.Product)] = append(need[api.Product(spec.Product)], spec)
 			continue
 		}
 		if v == "" {
 			var err error
 			if v, err = in.Secret(spec.Prompt + " (from the console)"); err != nil {
-				return nil, nil, fmt.Errorf("%w; set %s, or sign in with `ntctl login`", err, spec.Env)
+				return nil, nil, fmt.Errorf("%w; set %s, pass --install-token, or sign in with `ntctl login`", err, spec.Env)
 			}
 		}
 		create = append(create, secrets.Token(ns, spec, v))

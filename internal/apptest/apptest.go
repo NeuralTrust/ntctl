@@ -40,6 +40,11 @@ type Server struct {
 	// ControlPlane is the DNS suffix of the control plane the issued tokens
 	// are valid at; New sets the EU region's.
 	ControlPlane string
+	// Region is the region redeemed install tokens report.
+	Region string
+	// RedeemFailure, when set, is the status every install-token redemption
+	// gets instead of credentials: 403, 422, 429 or 503.
+	RedeemFailure int
 
 	n         int
 	codes     map[string]grant
@@ -51,6 +56,8 @@ type Server struct {
 	idem      map[string]api.Instance
 	issued    []Issued
 	finalized map[string]string
+	tokens    map[string]*installToken
+	redeems   int
 }
 
 type grant struct{ challenge, redirect string }
@@ -75,6 +82,7 @@ func New() *Server {
 		Chosen:       "org-1",
 		AccessTTL:    time.Hour,
 		ControlPlane: "neuraltrust.ai",
+		Region:       "eu",
 		codes:        map[string]grant{},
 		access:       map[string]access{},
 		refresh:      map[string]string{},
@@ -83,6 +91,7 @@ func New() *Server {
 		instances:    map[string][]api.Instance{},
 		idem:         map[string]api.Instance{},
 		finalized:    map[string]string{},
+		tokens:       map[string]*installToken{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.discovery)
@@ -95,6 +104,7 @@ func New() *Server {
 	mux.HandleFunc("POST /api/cli/v1/orgs/{org}/{kind}", s.authed(s.create))
 	mux.HandleFunc("POST /api/cli/v1/orgs/{org}/{kind}/{id}/install-config", s.authed(s.installConfig))
 	mux.HandleFunc("POST /api/cli/v1/orgs/{org}/{kind}/{id}/finalize", s.authed(s.finalize))
+	mux.HandleFunc("POST /api/cli/v1/install-tokens/redeem", s.redeem)
 	s.Server = httptest.NewServer(mux)
 	return s
 }

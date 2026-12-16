@@ -77,8 +77,12 @@ func SupportTelemetryValues(base map[string]any, on bool, region string) map[str
 // where it goes. In external and saas the watchdog sends it to NeuralTrust in
 // the chosen region. A hybrid install sends it with its operational telemetry,
 // to the control plane it dials, which is the customer's own when it is
-// attached to a central control plane.
+// attached to a central control plane. The chart ignores it for a dedicated
+// plane, which runs next to its control plane.
 func SupportTelemetryState(vals map[string]any) string {
+	if DeploymentMode(vals) == Dedicated {
+		return "not used by a dedicated data plane"
+	}
 	if on, _ := SupportTelemetry(vals); !on {
 		return "off"
 	}
@@ -101,6 +105,14 @@ func telemetryDestination(vals map[string]any) string {
 		return "NeuralTrust"
 	}
 	return "your control plane at " + cp
+}
+
+// clusterCollector names the OTLP collector a dedicated data plane exports to.
+func clusterCollector(vals map[string]any) string {
+	if ep, _ := Get(vals, "global", "clickstack", "endpoint").(string); ep != "" {
+		return "the cluster's collector at " + ep
+	}
+	return "the cluster's collector (global.clickstack.endpoint is not set)"
 }
 
 // NeuralTrustDomain reports whether a control-plane domain is one of

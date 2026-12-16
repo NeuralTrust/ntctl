@@ -218,8 +218,17 @@ func runStatus(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "Release %s: chart %s, revision %d, %s, updated %s\n",
 			rel.Name, rel.Chart.Metadata.Version, rel.Version, rel.Info.Status, rel.Info.LastDeployed.Format(time.RFC3339))
 		fmt.Fprintf(out, "Mode: %s\n", describeMode(values.DeploymentMode(rel.Config)))
-		if cp, _ := values.DialedControlPlane(rel.Config); cp != "" && values.DeploymentMode(rel.Config) == "hybrid" {
-			fmt.Fprintf(out, "Control plane: %s\n", cp)
+		switch values.DeploymentMode(rel.Config) {
+		case "hybrid":
+			if cp, _ := values.DialedControlPlane(rel.Config); cp != "" {
+				fmt.Fprintf(out, "Control plane: %s\n", cp)
+			}
+		case values.Dedicated:
+			// A dedicated plane dials its control plane's config sync in
+			// this cluster, not a control-plane domain.
+			for _, ep := range values.ConfigSyncEndpoints(rel.Config) {
+				fmt.Fprintf(out, "Config sync: %s\n", ep)
+			}
 		}
 		fmt.Fprintf(out, "Operational telemetry: %s\n", values.TelemetryState(rel.Config))
 		fmt.Fprintf(out, "Support telemetry: %s\n\n", values.SupportTelemetryState(rel.Config))
@@ -423,9 +432,14 @@ func (o *opts) clients() (kubernetes.Interface, dynamic.Interface, error) {
 // managedSecrets are the Secrets `ntctl install` creates for these values:
 // the pull secret and, in hybrid, the token Secrets of the enabled products;
 // in external and saas, the first admin's and the support telemetry
-// enrolment token's when the values point at ntctl's.
+// enrolment token's when the values point at ntctl's. A dedicated plane takes
+// no NeuralTrust token: its config sync reads the Secret its controller
+// names, so only the pull secret is ntctl's.
 func managedSecrets(vals map[string]any) map[string][]string {
 	out := map[string][]string{secrets.PullSecret: {".dockerconfigjson"}}
+	if values.DeploymentMode(vals) == values.Dedicated {
+		return out
+	}
 	if values.DeploymentMode(vals) != "hybrid" {
 		if values.Get(vals, "global", "superadmin", "existingSecret", "name") == setup.AdminSecret {
 			out[setup.AdminSecret] = []string{setup.AdminEmailKey, setup.AdminPassKey}
