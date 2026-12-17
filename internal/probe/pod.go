@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,6 +34,11 @@ type PodSpec struct {
 	// CASecret and CAKey name the control-plane CA bundle, when there is one.
 	CASecret, CAKey string
 	Addrs           []string
+	// Datastores are logged in to as the workloads do (see AddDatastores),
+	// with the Secret volumes their CA bundles need.
+	Datastores []Target
+	Volumes    []corev1.Volume
+	Mounts     []corev1.VolumeMount
 }
 
 // ErrNoImage means the probe image could not be pulled, so nothing was
@@ -124,6 +130,11 @@ func podFor(s PodSpec, timeout time.Duration) *corev1.Pod {
 	for _, a := range s.Addrs {
 		args = append(args, "--addr", a)
 	}
+	if len(s.Datastores) > 0 {
+		// Settings and Secret references only: no credential.
+		b, _ := json.Marshal(s.Datastores)
+		args = append(args, "--datastores", string(b))
+	}
 	no, yes := false, true
 	deadline := int64(timeout / time.Second)
 	c := corev1.Container{
@@ -163,15 +174,17 @@ func podFor(s PodSpec, timeout time.Duration) *corev1.Pod {
 	for _, name := range s.PullSecrets {
 		pod.Spec.ImagePullSecrets = append(pod.Spec.ImagePullSecrets, corev1.LocalObjectReference{Name: name})
 	}
+	pod.Spec.Volumes = append(pod.Spec.Volumes, s.Volumes...)
+	pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, s.Mounts...)
 	if s.CASecret != "" {
 		key := s.CAKey
 		if key == "" {
 			key = "ca.crt"
 		}
-		pod.Spec.Volumes = []corev1.Volume{{Name: "ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: s.CASecret, Items: []corev1.KeyToPath{{Key: key, Path: "ca.crt"}},
-		}}}}
-		pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "ca", MountPath: caMount, ReadOnly: true}}
+		}}})
+		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "ca", MountPath: caMount, ReadOnly: true})
 		pod.Spec.Containers[0].Args = append(pod.Spec.Containers[0].Args, "--ca-file", caMount+"/ca.crt")
 	}
 	return pod

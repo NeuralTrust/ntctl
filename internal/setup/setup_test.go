@@ -105,6 +105,7 @@ func TestExternalEverything(t *testing.T) {
 		"global.postgresql.passwordSecret.name": PostgresSecret,
 		"global.redis.deploy":                   false,
 		"global.redis.existingSecret.name":      RedisSecret,
+		"global.redis.tls":                      "true",
 	}
 	for path, want := range checks {
 		if got := values.Get(v, strings.Split(path, ".")...); got != want {

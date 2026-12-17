@@ -397,22 +397,20 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		if err != nil {
 			return err
 		}
-		r, err := f.egress.egressCheck(ctx, out, p.cs, ns, p.values, objs)
+		rs, err := f.egress.egressCheck(ctx, out, p.cs, ns, p.values, objs)
 		if err != nil {
 			return err
 		}
-		if r != nil {
-			if err := preflight.Print(out, []preflight.Result{*r}, false); err != nil {
-				return err
+		if err := preflight.Print(out, rs, false); err != nil {
+			return err
+		}
+		if preflight.Failed(rs) {
+			again := "run install again"
+			if f.saveValues != "" {
+				again += " with -f " + f.saveValues
 			}
-			if r.Severity == preflight.Fail {
-				again := "run install again"
-				if f.saveValues != "" {
-					again += " with -f " + f.saveValues
-				}
-				fmt.Fprintf(out, "\nNothing was installed: the cluster cannot reach what the release dials. The namespace and Secrets were kept; fix the egress, then %s.\n", again)
-				return errPreflight
-			}
+			fmt.Fprintf(out, "\nNothing was installed: the cluster cannot reach or log in to what the release connects to. The namespace and Secrets were kept; fix it, then %s.\n", again)
+			return errPreflight
 		}
 	}
 

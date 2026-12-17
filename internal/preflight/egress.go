@@ -27,16 +27,10 @@ var stepOrder = []string{probe.StepProxyAuth, probe.StepProxy, probe.StepDNS, pr
 // endpoint the pod cannot reach fails, with the fix for the step it stopped at.
 func Egress(rs []probe.Result, err error) Result {
 	r := Result{Code: EgressCode, Check: "egress"}
-	if errors.Is(err, probe.ErrNoImage) {
-		r.Severity = Warn
-		r.Message = "egress from inside the cluster was not checked: " + err.Error()
-		r.Fix = "Mirror ntctl's image to global.imageRegistry as ntctl:v<version>, or pass --egress-probe-image with an image the cluster can pull; --egress-probe=false skips the check."
-		return r
-	}
 	if err != nil {
 		r.Severity = Warn
 		r.Message = "egress from inside the cluster was not checked: " + err.Error()
-		r.Fix = "The check runs one short-lived pod in the namespace; it needs permission to create pods and read their logs, and a node it may schedule on. --egress-probe=false skips it."
+		r.Fix = egressNotRun(err)
 		return r
 	}
 	var ok []string
@@ -68,4 +62,13 @@ func Egress(rs []probe.Result, err error) Result {
 	}
 	r.Fix = strings.Join(fixes, " ")
 	return r
+}
+
+// egressNotRun is the fix when the probe pod could not run, which says
+// nothing about the network.
+func egressNotRun(err error) string {
+	if errors.Is(err, probe.ErrNoImage) {
+		return "Mirror ntctl's image to global.imageRegistry as ntctl:v<version>, or pass --egress-probe-image with an image the cluster can pull; --egress-probe=false skips the check."
+	}
+	return "The check runs one short-lived pod in the namespace; it needs permission to create pods and read their logs, and a node it may schedule on. --egress-probe=false skips it."
 }
