@@ -98,7 +98,7 @@ func Run(ctx context.Context, in Input) ([]preflight.Result, error) {
 	out = append(out, more...)
 	// A failed release with nothing else wrong points at the evidence, not
 	// at findings that are not there.
-	if in.Current != nil && in.Current.Info != nil && in.Current.Info.Status == rcommon.StatusFailed && !interrupted(in.Current) && !preflight.Failed(out[1:]) {
+	if _, conflict := conflicted(in.Current); in.Current != nil && in.Current.Info != nil && in.Current.Info.Status == rcommon.StatusFailed && !interrupted(in.Current) && !conflict && !preflight.Failed(out[1:]) {
 		out[0].Fix = "No other finding explains it. `ntctl support-bundle` collects the logs and events for NeuralTrust support; once the cause is fixed, run `ntctl upgrade` to apply the release again."
 	}
 	// Log lines and events can carry credentials; they are printed, so they
@@ -314,6 +314,10 @@ func releaseCheck(in Input) preflight.Result {
 		r.Severity = preflight.Fail
 		r.Detail = lines(rel.Info.Description, 8)
 		r.Fix = "Fix the cause shown by the findings below, then run `ntctl upgrade` to apply the release again."
+		if by, ok := conflicted(rel); ok {
+			r.Message += fmt.Sprintf(" (the cluster refused fields %q owns)", by)
+			r.Fix = conflictFix(by, in.Namespace)
+		}
 		if interrupted(rel) {
 			r.Message += " (the last change was stopped before it finished)"
 			r.Fix = "ntctl or Helm was stopped (Ctrl+C, a closed terminal, a cancelled CI job) while it applied or waited for this revision, so Helm marked it failed. " +
@@ -333,6 +337,38 @@ func releaseCheck(in Input) preflight.Result {
 	}
 	r.Message += "; operational telemetry " + values.TelemetryState(rel.Config) + "; support telemetry " + values.SupportTelemetryState(rel.Config)
 	return r
+}
+
+// conflictPattern finds the field manager a server-side apply conflicted
+// with, as the API server words it.
+var conflictPattern = regexp.MustCompile(`conflicts? with "([^"]+)"`)
+
+// conflicted reports whether a failed revision failed because the API server
+// refused to let one field manager take fields another owns, and names the
+// owner.
+func conflicted(rel *release.Release) (string, bool) {
+	if rel == nil || rel.Info == nil || rel.Info.Status != rcommon.StatusFailed {
+		return "", false
+	}
+	m := conflictPattern.FindStringSubmatch(rel.Info.Description)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// conflictFix explains a field-manager conflict. ntctl applies server-side
+// as "ntctl", so the helm CLI (or a GitOps controller) cannot change what
+// ntctl applied, nor ntctl what they did, without forcing it.
+func conflictFix(owner, ns string) string {
+	if owner == "ntctl" {
+		return "Another tool, usually the helm CLI, applied this revision, and the cluster kept ntctl's fields: the objects it names were not changed. " +
+			"Run `ntctl rollback --namespace " + ns + "` to clear the failed revision, and change this install with ntctl only. " +
+			"To manage it with Helm instead, from then on, run `helm upgrade` once with `--server-side=true --force-conflicts`."
+	}
+	return fmt.Sprintf("The objects it names hold fields %q applied, and ntctl does not take them over silently. ", owner) +
+		"Once that tool no longer manages this install, `ntctl upgrade --namespace " + ns + " --force-conflicts` takes them over; if it still does, change the install with that tool only. " +
+		"A Secret kept by helm.sh/resource-policy: keep after an uninstall can instead be deleted before installing again."
 }
 
 // interrupted reports whether a failed revision failed because the client

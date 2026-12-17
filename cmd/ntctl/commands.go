@@ -105,7 +105,7 @@ func runRender(ctx context.Context, args []string, out io.Writer) error {
 func runPreflight(ctx context.Context, args []string, out io.Writer) error {
 	var o opts
 	var mode, fw string
-	fs := newFlags("preflight", "Check a cluster against what an install or upgrade needs. Changes nothing, apart from one short-lived pod that checks, when the namespace exists, that the cluster reaches what the release dials outside it, and reaches and logs in to its own PostgreSQL and Redis (--egress-probe=false skips it).", out, &o, true)
+	fs := newFlags("preflight", "Check a cluster against what an install or upgrade needs. Changes nothing, apart from one short-lived pod that checks, when the namespace exists, that the cluster reaches what the release dials outside it, and reaches and logs in to its own PostgreSQL, Redis and ClickHouse (--egress-probe=false skips it).", out, &o, true)
 	fs.StringVar(&mode, "for", "install", "install or upgrade")
 	fs.StringVar(&o.output, "output", "text", "text or json")
 	var egress egressFlags
@@ -300,6 +300,9 @@ type prepared struct {
 	// planned is the upgrade's server-side dry run, when the cluster allowed
 	// one; objects are what the checks ran against, hooks included.
 	planned *helm.Planned
+	// running is what the upgrade is compared with: the current revision,
+	// or after a failed one, what the cluster runs.
+	running baseline
 	objects []manifest.Object
 	// renderValues are the values the objects were rendered with: for an
 	// upgrade, the release's values with the changes on top.

@@ -63,3 +63,26 @@ func TestDatastoreFixForEveryStep(t *testing.T) {
 		}
 	}
 }
+
+// A fix names the settings of the kinds that failed at that step only.
+func TestDatastoresClickHouseFix(t *testing.T) {
+	r := Datastores([]probe.Result{
+		{Kind: probe.ClickHouse, Addr: "ch.example.com:9440", User: "nt", Step: probe.StepTLS,
+			Error: "the server answered with TLS, and these workloads do not use TLS", By: []string{"Deployment/datacore", "Deployment/alertengine-api"}},
+		{Kind: probe.ClickHouseHTTP, Addr: "ch.example.com:8443", User: "nt", Step: probe.StepOK},
+		{Kind: probe.Postgres, Addr: "pg.example.com:5432", User: "nt", Database: "ntdb", Step: probe.StepOK},
+	}, nil, nil)
+	if r.Severity != Fail || !strings.HasPrefix(r.Detail[0], "ClickHouse nt@ch.example.com:9440: tls: ") {
+		t.Fatalf("%+v", r)
+	}
+	if !strings.Contains(r.Fix, "global.clickhouse.tls: true, a YAML boolean") {
+		t.Errorf("fix lacks the ClickHouse setting: %q", r.Fix)
+	}
+	if strings.Contains(r.Fix, "sslMode") || strings.Contains(r.Fix, "global.redis") || strings.Contains(r.Fix, "ClickHouse HTTP") {
+		t.Errorf("fix names settings of kinds that did not fail: %q", r.Fix)
+	}
+	ok := Datastores([]probe.Result{{Kind: probe.ClickHouseHTTP, Addr: "ch.example.com:8443", User: "nt", Step: probe.StepOK}}, nil, nil)
+	if !strings.Contains(ok.Message, "ClickHouse HTTP nt@ch.example.com:8443") {
+		t.Errorf("message %q", ok.Message)
+	}
+}

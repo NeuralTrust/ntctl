@@ -452,7 +452,9 @@ anything:
 3. It asks the cluster to render the upgrade in a dry run. It lists every
    image version that changes, once per image, and every resource that is
    added, changed or removed (`--show-diff` for the full diff). Secret values
-   are compared but never shown.
+   are compared but never shown. A workload whose pod template changes only in
+   an annotation or a label, such as a `checksum/` annotation that follows a
+   Secret or ConfigMap, is listed with those keys as `pods restart`.
 4. For a hybrid install, it names the control plane the data plane connects
    to. If you are signed in to the console of a different one, it tells you to
    add `--control-plane`, because tokens are accepted only by the control
@@ -478,7 +480,32 @@ cannot do in place:
 
 Pass `--allow-breaking` only when you accept that those resources are deleted
 and recreated. If the upgrade does not become ready, the last working revision
-is restored.
+is restored. After an upgrade, or a rollback, that left resources in the
+cluster as kept, ntctl lists them with a `kubectl delete` command for each:
+nothing else removes them, and a kept volume goes on holding its data.
+
+When the release's newest revision failed, its manifest may never have been
+applied, so `upgrade` and `rollback` compare with the cluster instead. Each
+resource that revision changed counts as it applied it if the cluster holds
+that version, and otherwise as the last working revision left it. The header
+names the failed revision, and the release notes start from the chart that
+last worked.
+
+### ntctl and the helm CLI
+
+ntctl applies the release server-side under its own field manager, `ntctl`,
+whatever its binary is called. The `helm` CLI applies under `helm`, so a
+`helm upgrade` of an install made with ntctl fails on every field it changes
+(`conflict with "ntctl"`), and leaves a failed revision behind. `ntctl doctor`
+names it. Change an ntctl install with ntctl only: `ntctl rollback` clears the
+failed revision. To hand the install to Helm for good, run `helm upgrade` once
+with `--server-side=true --force-conflicts`, and use Helm from then on.
+
+The other way round, ntctl does not take over fields another tool applied
+unless asked: once that tool no longer manages the install,
+`ntctl upgrade --force-conflicts` takes them over. A Secret kept
+(`helm.sh/resource-policy: keep`) after an uninstall still holds fields of
+whichever tool wrote it; delete it before installing again.
 
 An upgrade from a 3.x chart to 4.x keeps TrustGuard's firewall in the cluster.
 Chart 4.0.0 moved the default to the NeuralTrust-hosted firewall, which needs a
@@ -673,9 +700,9 @@ account token. It is deleted when the check ends, whatever the outcome.
 
 ### Datastores
 
-The same pod checks the PostgreSQL and Redis the release connects to when it
-does not run them itself (`global.postgresql.deploy: false`,
-`global.redis.deploy: false`). ntctl reads each workload's settings from the
+The same pod checks the PostgreSQL, Redis and ClickHouse the release connects
+to when it does not run them itself (`global.postgresql.deploy: false`,
+`global.redis.deploy: false`, `infrastructure.clickhouse.deploy: false`). ntctl reads each workload's settings from the
 rendered manifest, so a value set for one service only is checked for that
 service. For each datastore the pod resolves the name, connects, sets up TLS
 as the workloads would, and logs in:
@@ -683,13 +710,19 @@ as the workloads would, and logs in:
 - PostgreSQL with the user, password and database the workloads use, and their
   `sslMode`;
 - Redis with `AUTH` and `PING`, over TLS when `global.redis.tls` is set, with
-  the CA in `global.redis.caSecret`.
+  the CA in `global.redis.caSecret`;
+- ClickHouse as DataCore and AlertEngine reach it, on the native port
+  (`global.clickhouse.nativePort`), and as the telemetry collector does, with
+  `SELECT 1` on the HTTP port (`global.clickhouse.httpPort`). Both use TLS
+  when `global.clickhouse.tls` is `true`, a YAML boolean: the string `"true"`
+  leaves TLS off. The services create their databases themselves, so none is
+  checked.
 
 The password is read inside the pod from the Secret the workloads read it
 from; ntctl never reads it, and no output shows it. A login with a cloud IAM
 token (`global.postgresql.authMode: iam` or `global.redis.authMode: iam`) is
-checked up to TLS only, because only the workloads' own identity can mint the token; the
-result says so.
+checked up to TLS only, because only the workloads' own identity can mint the
+token; the result says so.
 
 `NT-PF-014` names the datastore, the step, the error from the server, the
 Secret the password came from and the workloads that use it:
@@ -698,7 +731,7 @@ Secret the password came from and the workloads that use it:
 |---|---|
 | `config` | A setting is missing or invalid, such as the port |
 | `dns`, `tcp` | As above |
-| `tls` | The TLS settings do not match the server: `sslMode`, `global.redis.tls`, or a CA the pod cannot verify the certificate with |
+| `tls` | The TLS settings do not match the server: `sslMode`, `global.redis.tls`, `global.clickhouse.tls`, or a CA the pod cannot verify the certificate with |
 | `auth` | The server refuses the user or the password |
 | `database` | The login works, but the database does not exist or the user may not use it |
 | `server` | The server answers with something else, such as an error or a protocol it does not speak |

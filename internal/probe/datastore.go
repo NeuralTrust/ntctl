@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -34,6 +35,10 @@ const (
 const (
 	Postgres = "postgres"
 	Redis    = "redis"
+	// ClickHouse is the native protocol; Host is host:port.
+	ClickHouse = "clickhouse"
+	// ClickHouseHTTP is the HTTP interface; Host is the endpoint URL.
+	ClickHouseHTTP = "clickhouse-http"
 )
 
 // Setting is one datastore setting as the probe pod reads it: the variable
@@ -110,8 +115,26 @@ func checkDatastore(ctx context.Context, t Target, o Options) Result {
 	r := Result{Kind: t.Kind, By: t.By, Credential: t.Credential}
 	host, user := o.get(t.Host), o.get(t.User)
 	port := o.get(t.Port)
+	var endpoint *url.URL
+	switch t.Kind {
+	case ClickHouse:
+		if h, p, err := net.SplitHostPort(host); err == nil {
+			host, port = h, p
+		}
+	case ClickHouseHTTP:
+		u, err := url.Parse(host)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			r.Addr, r.User = host, user
+			r.Step, r.Error = StepConfig, fmt.Sprintf("the endpoint %q is not an http:// or https:// URL", host)
+			return r
+		}
+		endpoint, host, port = u, u.Hostname(), u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		}
+	}
 	if port == "" {
-		port = map[string]string{Postgres: "5432", Redis: "6379"}[t.Kind]
+		port = map[string]string{Postgres: "5432", Redis: "6379", ClickHouse: "9000"}[t.Kind]
 	}
 	r.Addr = net.JoinHostPort(host, port)
 	r.User = user
@@ -150,10 +173,18 @@ func checkDatastore(ctx context.Context, t Target, o Options) Result {
 	if d, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(d)
 	}
-	if t.Kind == Postgres {
+	switch t.Kind {
+	case Postgres:
 		r.Step, r.Error = checkPostgres(ctx, conn, t, o, host, port, user, r.Database, r.Note != "")
-	} else {
+	case ClickHouse:
+		r.Step, r.Error = checkClickHouse(conn, t, o, host, user, r.Note != "")
+	case ClickHouseHTTP:
+		r.Step, r.Error = checkClickHouseHTTP(ctx, conn, t, o, endpoint, user, r.Note != "")
+	default:
 		r.Step, r.Error = checkRedis(conn, t, o, host, r.Note != "")
+	}
+	if r.Step == StepTLS {
+		r.Error = strings.TrimPrefix(r.Error, "tls: ") // the step already says it
 	}
 	return r
 }

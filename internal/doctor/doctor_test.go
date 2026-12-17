@@ -537,6 +537,23 @@ func TestInterruptedRelease(t *testing.T) {
 	}
 }
 
+// TestConflictedRelease: a revision the API server refused because another
+// field manager owns the fields says who, and how to get out of it, instead
+// of pointing at findings that do not explain it (AUT-1177).
+func TestConflictedRelease(t *testing.T) {
+	r := rel(rcommon.StatusFailed, "")
+	r.Info.Description = `Upgrade "neuraltrust-platform" failed: failed to update Secret "redis-secrets": Apply failed with 1 conflict: conflict with "ntctl": .stringData.APP_ENCRYPTION_KEY`
+	got := run(t, r)["NT-DR-001"]
+	if !strings.Contains(got.Message, `the cluster refused fields "ntctl" owns`) || !strings.Contains(got.Fix, "ntctl rollback --namespace "+ns) || !strings.Contains(got.Fix, "--force-conflicts") {
+		t.Errorf("helm over ntctl: %+v", got)
+	}
+	r.Info.Description = `Upgrade "neuraltrust-platform" failed: Apply failed with 2 conflicts: conflicts with "helm": .data.REDIS_URL`
+	got = run(t, r)["NT-DR-001"]
+	if !strings.Contains(got.Message, `fields "helm" owns`) || !strings.Contains(got.Fix, "resource-policy: keep") || strings.Contains(got.Fix, "No other finding") {
+		t.Errorf("ntctl over helm: %+v", got)
+	}
+}
+
 // The PostgreSQL server logs the logins it refuses; that is its clients'
 // failure, not its own, so NT-DR-027 skips the datastore's own container.
 func TestServesSkipsTheDatastoreItself(t *testing.T) {

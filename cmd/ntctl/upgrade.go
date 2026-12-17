@@ -52,6 +52,9 @@ type changeFlags struct {
 	// egress is upgrade's (and install's, adding a product) in-cluster
 	// check of endpoints and datastores before Helm; rollback has none.
 	egress egressFlags
+	// forceConflicts is upgrade's --force-conflicts: take over the fields
+	// another field manager (the helm CLI, a GitOps controller) applied.
+	forceConflicts bool
 }
 
 func (f *changeFlags) register(fs interface {
@@ -93,7 +96,10 @@ change, and every resource that changes, rendered by the cluster in a dry
 run. Changes Kubernetes cannot apply in place (a new selector, a removed
 Secret or volume) stop the upgrade unless --allow-breaking is given; a
 removed resource the chart marks helm.sh/resource-policy: keep stays in the
-cluster and does not stop it. If the
+cluster and does not stop it, and is listed afterwards with the command that
+deletes it. A workload whose pods roll only because a pod-template annotation
+or label changes (a checksum/ annotation) is listed as restarting. After a
+failed revision, what changes is shown against what the cluster runs. If the
 upgrade does not become ready, it is rolled back.
 
 An install whose chart still renders its generated credentials is told when
@@ -139,6 +145,7 @@ func runUpgrade(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	f.register(fs, "upgrade")
 	f.egress.register(fs)
 	fs.BoolVar(&f.fullNotes, "release-notes", false, "print every release's notes in full, with its commits, instead of only the releases that have notes")
+	fs.BoolVar(&f.forceConflicts, "force-conflicts", false, "take over fields another tool applied, such as the helm CLI, when the cluster refuses the upgrade with a conflict; ntctl then owns them")
 	fs.BoolVar(&f.secretsGenerator, "secrets-generator", false, "move the install's generated credentials into platform-secrets, which the chart's secrets generator creates once, keeping their values")
 	fs.StringVar(&remove, "remove-products", "", "comma-separated products to turn off; their workloads are deleted")
 	fs.StringVar(&org, "org", "", "signed in: organization ID for the tokens of an added product (default: the selected one)")
@@ -294,8 +301,18 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 	if preflight.Failed(p.results) {
 		return nil, errPreflight
 	}
-	from, to := p.current.Chart.Metadata.Version, p.chart.Version
+	hist, err := helm.History(p.cfg, o.release)
+	if err != nil {
+		return nil, err
+	}
+	if p.running, err = running(p.current, hist, helm.Live(p.cfg)); err != nil {
+		return nil, err
+	}
+	from, to := p.running.chart, p.chart.Version
 	fmt.Fprintf(out, "\nUpgrade %q in namespace %q from chart %s to %s\non %s.\n", o.release, o.kube.Namespace, from, to, o.kube.Target())
+	if p.running.note != "" {
+		fmt.Fprintln(out, p.running.note)
+	}
 	if line := connects(reuse(p.current.Config, p.values), signedInConsole()); line != "" {
 		fmt.Fprintln(out, line)
 	}
@@ -376,10 +393,6 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 		fmt.Fprintln(out, "\nNothing was upgraded: the cluster cannot reach or log in to what the release connects to. Any Secret written above was kept; fix it, then run the command again.")
 		return nil, errPreflight
 	}
-	hist, err := helm.History(p.cfg, o.release)
-	if err != nil {
-		return nil, err
-	}
 	if w := helm.LastWorking(hist); w != nil {
 		fmt.Fprintf(out, "Upgrading… waiting up to %s; if it does not become ready, revision %d is restored.\n", f.timeout, w.Version)
 	} else {
@@ -388,7 +401,7 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 	// Progress only: stopping an upgrade's wait would also cut short the
 	// rollback Helm runs when it fails.
 	w := waitWatch{cs: p.cs, cluster: p.cluster, ns: o.kube.Namespace, release: o.release, out: out, every: watchEvery}.start(ctx)
-	result, upErr := helm.Upgrade(ctx, p.cfg, p.chart, p.values, o.release, o.kube.Namespace, f.timeout)
+	result, upErr := helm.Upgrade(ctx, p.cfg, p.chart, p.values, o.release, o.kube.Namespace, f.timeout, f.forceConflicts)
 	w.finish()
 	if st, err := report.Collect(ctx, p.cs, p.dyn, o.kube.Namespace); err == nil {
 		fmt.Fprintln(out)
@@ -409,7 +422,28 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 	vals := reuse(p.current.Config, p.values)
 	c.consoles.finalize(ctx, out, vals)
 	fmt.Fprintln(out, "\nUpgraded.")
+	printKept(out, o.kube.Namespace, res)
 	return vals, nil
+}
+
+// printKept lists what the release stopped managing but Helm left in the
+// cluster (helm.sh/resource-policy: keep), with the command that deletes
+// each: nothing else will, and a kept volume goes on holding its data.
+func printKept(out io.Writer, ns string, res diff.Result) {
+	var kept []diff.Change
+	for _, c := range res.Changes {
+		if c.Kept {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\nThe release no longer manages these, and they were kept in the cluster (helm.sh/resource-policy: keep).\n"+
+		"Delete each once you no longer need what it holds; a deleted volume or Secret cannot be recovered:")
+	for _, c := range kept {
+		fmt.Fprintf(out, "  kubectl delete %s %s --namespace %s\n", strings.ToLower(c.Kind), c.Name, ns)
+	}
 }
 
 // generatorChange compares the deployed manifest with the planned one, and
@@ -419,7 +453,14 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 // target chart that does not run the generator for this install is an error,
 // not a silent no-op.
 func (o *opts) generatorChange(ctx context.Context, out io.Writer, p *prepared, enable bool) (diff.Result, error) {
-	res, err := compareUsing(p.current.Manifest, p.planned.Manifest, o.clusterUsers(ctx, p.cs, p.dyn))
+	base := p.running.objects
+	if base == nil {
+		var err error
+		if base, err = manifest.Parse(p.current.Manifest); err != nil {
+			return diff.Result{}, fmt.Errorf("reading the deployed manifest: %w", err)
+		}
+	}
+	res, err := compareObjects(base, p.planned.Manifest, o.clusterUsers(ctx, p.cs, p.dyn))
 	if err != nil {
 		return res, err
 	}
@@ -494,6 +535,12 @@ func compareUsing(current, target string, users func([]manifest.Object) diff.Ref
 	if err != nil {
 		return diff.Result{}, fmt.Errorf("reading the deployed manifest: %w", err)
 	}
+	return compareObjects(a, target, users)
+}
+
+// compareObjects is compareUsing from objects already parsed, such as a
+// baseline read from the cluster.
+func compareObjects(a []manifest.Object, target string, users func([]manifest.Object) diff.Referrer) (diff.Result, error) {
 	b, err := manifest.Parse(target)
 	if err != nil {
 		return diff.Result{}, fmt.Errorf("reading the target manifest: %w", err)
@@ -604,7 +651,14 @@ func runRollback(ctx context.Context, args []string, stdin io.Reader, out io.Wri
 	if err != nil {
 		return err
 	}
-	res, err := compareUsing(cur.Manifest, target.Manifest, o.clusterUsers(ctx, cs, dyn))
+	base, err := running(cur, hist, helm.Live(cfg))
+	if err != nil {
+		return err
+	}
+	if base.note != "" {
+		fmt.Fprintln(out, base.note)
+	}
+	res, err := compareObjects(base.objects, target.Manifest, o.clusterUsers(ctx, cs, dyn))
 	if err != nil {
 		return err
 	}
@@ -643,6 +697,7 @@ func runRollback(ctx context.Context, args []string, stdin io.Reader, out io.Wri
 		return fmt.Errorf("rollback did not complete: %w. Run `ntctl doctor`", rbErr)
 	}
 	fmt.Fprintf(out, "\nRolled back: the new revision %d runs what revision %d ran.\n", cur.Version+1, target.Version)
+	printKept(out, o.kube.Namespace, res)
 	return nil
 }
 
