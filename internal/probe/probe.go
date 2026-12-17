@@ -1,7 +1,8 @@
 // Package probe checks, from inside the cluster, that a release can reach the
-// endpoints it dials outside it. `ntctl probe` runs Check in a short-lived pod
+// endpoints it dials outside it, and reach and log in to its PostgreSQL and
+// Redis. `ntctl probe` runs CheckAll and CheckDatastores in a short-lived pod
 // (see Pod); the result says at which step a connection fails: the name, the
-// connection, TLS, or the proxy and its credentials.
+// connection, TLS, the proxy and its credentials, or the login.
 package probe
 
 import (
@@ -36,13 +37,23 @@ const (
 	StepProxyAuth = "proxy-auth"
 )
 
-// Result is one endpoint's outcome. Error is the failing step's error, with no
-// credential in it.
+// Result is one endpoint's or datastore's outcome. Error is the failing
+// step's error, with no credential in it.
 type Result struct {
 	Addr  string `json:"addr"`
 	Step  string `json:"step"`
 	Proxy string `json:"proxy,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Kind is empty for an endpoint, else Postgres or Redis; the fields
+	// below are a datastore's.
+	Kind     string   `json:"kind,omitempty"`
+	User     string   `json:"user,omitempty"`
+	Database string   `json:"database,omitempty"`
+	By       []string `json:"by,omitempty"`
+	// Credential says where the password came from; Note what was not
+	// checked.
+	Credential string `json:"credential,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 // OK reports whether the endpoint was reached.
@@ -62,6 +73,11 @@ type Options struct {
 	Dialer   *net.Dialer
 	// TLSConfig is used as is when set (tests); otherwise built from CAFile.
 	TLSConfig *tls.Config
+	// SystemRoots are what a datastore client trusts when it names no CA of
+	// its own; nil is the system's. Tests replace them.
+	SystemRoots *x509.CertPool
+	// Getenv reads the pod's environment; nil is os.Getenv.
+	Getenv func(string) string
 }
 
 // CheckAll checks every address concurrently and returns the results sorted
@@ -98,6 +114,9 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.Dialer == nil {
 		o.Dialer = &net.Dialer{}
+	}
+	if o.Getenv == nil {
+		o.Getenv = os.Getenv
 	}
 	if o.TLSConfig == nil {
 		roots, err := x509.SystemCertPool()

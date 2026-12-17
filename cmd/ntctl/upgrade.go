@@ -49,6 +49,9 @@ type changeFlags struct {
 	// secretsGenerator is upgrade's --secrets-generator: move an install
 	// whose chart renders its credentials onto the secrets generator.
 	secretsGenerator bool
+	// egress is upgrade's (and install's, adding a product) in-cluster
+	// check of endpoints and datastores before Helm; rollback has none.
+	egress egressFlags
 }
 
 func (f *changeFlags) register(fs interface {
@@ -134,6 +137,7 @@ func runUpgrade(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	var remove, org, gate, guard string
 	fs := newFlags("upgrade", upgradeSummary, out, &o, true)
 	f.register(fs, "upgrade")
+	f.egress.register(fs)
 	fs.BoolVar(&f.fullNotes, "release-notes", false, "print every release's notes in full, with its commits, instead of only the releases that have notes")
 	fs.BoolVar(&f.secretsGenerator, "secrets-generator", false, "move the install's generated credentials into platform-secrets, which the chart's secrets generator creates once, keeping their values")
 	fs.StringVar(&remove, "remove-products", "", "comma-separated products to turn off; their workloads are deleted")
@@ -358,6 +362,19 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Before Helm, as install does: the release's own Secrets and the ones
+	// just written are in place, so a login is checked as the pods will do it.
+	rs, err := f.egress.egressCheck(ctx, out, p.cs, o.kube.Namespace, p.renderValues, p.objects)
+	if err != nil {
+		return nil, err
+	}
+	if err := preflight.Print(out, rs, false); err != nil {
+		return nil, err
+	}
+	if preflight.Failed(rs) {
+		fmt.Fprintln(out, "\nNothing was upgraded: the cluster cannot reach or log in to what the release connects to. Any Secret written above was kept; fix it, then run the command again.")
+		return nil, errPreflight
 	}
 	hist, err := helm.History(p.cfg, o.release)
 	if err != nil {

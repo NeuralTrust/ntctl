@@ -190,10 +190,18 @@ func (a Answers) Values() map[string]any {
 	// live in the Secret; so it takes the URL from the Secret too.
 	var dataPlaneAPI map[string]any
 	if a.Redis != nil {
-		global["redis"] = map[string]any{
+		redis := map[string]any{
 			"deploy":         false,
 			"existingSecret": map[string]any{"name": RedisSecret},
 		}
+		// The Secret's REDIS_TLS reaches TrustGuard, but TrustGate reads
+		// REDIS_TLS_ENABLED, which the chart maps from the Secret only when
+		// global.redis.tls is set: without it TrustGate connects in
+		// plaintext to a TLS-only Redis.
+		if a.Redis.TLS {
+			redis["tls"] = "true"
+		}
+		global["redis"] = redis
 		dataPlaneAPI = map[string]any{"dataPlane": map[string]any{"components": map[string]any{"api": map[string]any{
 			"redis": map[string]any{"existingSecret": map[string]any{"name": RedisSecret, "key": RedisURLKey}},
 		}}}}

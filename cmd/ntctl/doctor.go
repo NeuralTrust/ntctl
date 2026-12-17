@@ -27,7 +27,8 @@ or OOM-killed containers, pods that cannot be scheduled, volumes and Jobs that
 never finish, endpoints without an address, a database or Redis refusing a
 login). Each finding has a code and a fix. Changes nothing, apart from one
 short-lived pod that checks the release reaches what it dials outside the
-cluster (--egress-probe=false skips it). Works on installs made with plain
+cluster, and reaches and logs in to its own PostgreSQL and Redis
+(--egress-probe=false skips it). Works on installs made with plain
 Helm too.
 
 Exits 0 when nothing fails, 3 when a check fails, and 4 when the namespace has
@@ -97,11 +98,11 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if r, err := egress.egressCheck(ctx, progress, d.cs, o.kube.Namespace, d.current.Config, objs); err != nil {
+		rs, err := egress.egressCheck(ctx, progress, d.cs, o.kube.Namespace, d.current.Config, objs)
+		if err != nil {
 			return err
-		} else if r != nil {
-			d.findings = append(d.findings, *r)
 		}
+		d.findings = append(d.findings, rs...)
 	}
 	if err := preflight.Print(out, d.findings, o.output == "json"); err != nil {
 		return err

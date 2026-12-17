@@ -376,9 +376,9 @@ config-sync endpoint the plane dials.
 | `ntctl adopt` | Checks that an install made with plain `helm` can be managed with ntctl, changing nothing (`--chart` for air-gapped clusters) |
 | `ntctl uninstall` | Removes an install; its volumes and generated credentials, and the Secrets ntctl created, are kept unless you pass `--delete-data` / `--delete-secrets` |
 | `ntctl status` | Workload readiness, pods that need attention, and DNS records |
-| `ntctl doctor` | Says what is wrong with an install and how to fix it (`--output json`); it also runs the [egress check](#egress-check) |
+| `ntctl doctor` | Says what is wrong with an install and how to fix it (`--output json`); it also runs the [egress and datastore check](#egress-check) |
 | `ntctl support-bundle` | Writes a redacted `.tar.gz` for NeuralTrust support |
-| `ntctl preflight` | Runs the install or upgrade checks (`--for upgrade`, `--output json`, `--firewall`). It changes nothing, apart from the short-lived pod of the [egress check](#egress-check) when the namespace exists |
+| `ntctl preflight` | Runs the install or upgrade checks (`--for upgrade`, `--output json`, `--firewall`). It changes nothing, apart from the short-lived pod of the [egress and datastore check](#egress-check) when the namespace exists |
 | `ntctl render` | Prints the manifests an install would apply, as `helm template` does; `--output-dir` also writes the values. Apply them with a tool that runs Helm hooks, or the secrets generator does not run |
 | `ntctl secrets create` / `print` | Creates, or prints with their values, the Secrets the chart's secrets generator would make: for GitOps tools that skip hooks, and vaults (see [Generated credentials](#generated-credentials)) |
 | `ntctl version` | The `ntctl` version, the latest chart version, and whether a newer `ntctl` is out |
@@ -671,11 +671,49 @@ account token. It is deleted when the check ends, whatever the outcome.
 | `proxy` | The proxy cannot be reached, or refuses the tunnel |
 | `proxy-auth` | The proxy wants credentials, or refuses the ones in its URL |
 
+### Datastores
+
+The same pod checks the PostgreSQL and Redis the release connects to when it
+does not run them itself (`global.postgresql.deploy: false`,
+`global.redis.deploy: false`). ntctl reads each workload's settings from the
+rendered manifest, so a value set for one service only is checked for that
+service. For each datastore the pod resolves the name, connects, sets up TLS
+as the workloads would, and logs in:
+
+- PostgreSQL with the user, password and database the workloads use, and their
+  `sslMode`;
+- Redis with `AUTH` and `PING`, over TLS when `global.redis.tls` is set, with
+  the CA in `global.redis.caSecret`.
+
+The password is read inside the pod from the Secret the workloads read it
+from; ntctl never reads it, and no output shows it. A login with a cloud IAM
+token (`global.postgresql.authMode: iam` or `global.redis.authMode: iam`) is
+checked up to TLS only, because only the workloads' own identity can mint the token; the
+result says so.
+
+`NT-PF-014` names the datastore, the step, the error from the server, the
+Secret the password came from and the workloads that use it:
+
+| Step | Meaning |
+|---|---|
+| `config` | A setting is missing or invalid, such as the port |
+| `dns`, `tcp` | As above |
+| `tls` | The TLS settings do not match the server: `sslMode`, `global.redis.tls`, or a CA the pod cannot verify the certificate with |
+| `auth` | The server refuses the user or the password |
+| `database` | The login works, but the database does not exist or the user may not use it |
+| `server` | The server answers with something else, such as an error or a protocol it does not speak |
+
+### When the check runs
+
 `ntctl install` runs the check after it creates the namespace and Secrets,
-and before Helm installs anything. When an address cannot be reached, it
-stops: nothing is installed, and the namespace and Secrets are kept for the
-next run. `ntctl preflight` runs the check when the namespace and its pull
-Secret already exist, and `ntctl doctor` runs it for the installed release.
+and before Helm installs anything. When an address cannot be reached or a
+datastore refuses the login, it stops: nothing is installed, and the
+namespace and Secrets are kept for the next run. `ntctl upgrade` runs it
+after it writes any Secret and before Helm upgrades: a failure leaves the
+release as it was. `ntctl preflight` runs the check when the namespace and
+its pull Secret already exist, and `ntctl doctor` runs it for the installed
+release. A check that cannot run, such as an image that does not pull, is a
+warning and the command goes on.
 
 The pod runs ntctl's own image, `ntctl:v<version>`, from the registry the chart
 pulls from: NeuralTrust's, or `global.imageRegistry` when you mirror the
@@ -712,7 +750,7 @@ and a fix for each finding:
 | `NT-DR-025` | `platform-secrets` is rendered by the chart and applied by Argo CD (or another tool that renders without reading the cluster), so every hard refresh generates new signing and encryption keys. It gives the fix for the install's shape and points at the recovery steps |
 | `NT-DR-026` | OpenShift Routes are not admitted by a router, with the router's reason |
 | `NT-DR-027` | A running container's log shows PostgreSQL or Redis refusing its login (some services only warn and carry on without that store), with the Secret that holds the password |
-| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots, and `NT-PF-013` is the [egress check](#egress-check) |
+| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots, `NT-PF-013` is the [egress check](#egress-check), and `NT-PF-014` its [datastore check](#datastores) |
 
 If you need help, send NeuralTrust support a bundle:
 
