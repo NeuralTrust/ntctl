@@ -452,7 +452,9 @@ anything:
 3. It asks the cluster to render the upgrade in a dry run. It lists every
    image version that changes, once per image, and every resource that is
    added, changed or removed (`--show-diff` for the full diff). Secret values
-   are compared but never shown.
+   are compared but never shown. A workload whose pod template changes only in
+   an annotation or a label, such as a `checksum/` annotation that follows a
+   Secret or ConfigMap, is listed with those keys as `pods restart`.
 4. For a hybrid install, it names the control plane the data plane connects
    to. If you are signed in to the console of a different one, it tells you to
    add `--control-plane`, because tokens are accepted only by the control
@@ -478,7 +480,32 @@ cannot do in place:
 
 Pass `--allow-breaking` only when you accept that those resources are deleted
 and recreated. If the upgrade does not become ready, the last working revision
-is restored.
+is restored. After an upgrade, or a rollback, that left resources in the
+cluster as kept, ntctl lists them with a `kubectl delete` command for each:
+nothing else removes them, and a kept volume goes on holding its data.
+
+When the release's newest revision failed, its manifest may never have been
+applied, so `upgrade` and `rollback` compare with the cluster instead. Each
+resource that revision changed counts as it applied it if the cluster holds
+that version, and otherwise as the last working revision left it. The header
+names the failed revision, and the release notes start from the chart that
+last worked.
+
+### ntctl and the helm CLI
+
+ntctl applies the release server-side under its own field manager, `ntctl`,
+whatever its binary is called. The `helm` CLI applies under `helm`, so a
+`helm upgrade` of an install made with ntctl fails on every field it changes
+(`conflict with "ntctl"`), and leaves a failed revision behind. `ntctl doctor`
+names it. Change an ntctl install with ntctl only: `ntctl rollback` clears the
+failed revision. To hand the install to Helm for good, run `helm upgrade` once
+with `--server-side=true --force-conflicts`, and use Helm from then on.
+
+The other way round, ntctl does not take over fields another tool applied
+unless asked: once that tool no longer manages the install,
+`ntctl upgrade --force-conflicts` takes them over. A Secret kept
+(`helm.sh/resource-policy: keep`) after an uninstall still holds fields of
+whichever tool wrote it; delete it before installing again.
 
 An upgrade from a 3.x chart to 4.x keeps TrustGuard's firewall in the cluster.
 Chart 4.0.0 moved the default to the NeuralTrust-hosted firewall, which needs a

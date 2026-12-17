@@ -24,6 +24,14 @@ import (
 	"github.com/NeuralTrust/ntctl/internal/chart"
 )
 
+// FieldManager is the name ntctl applies objects under. Helm otherwise takes
+// the running binary's name, so ntctl.exe, or a binary renamed after its
+// release archive, would own the same release's fields under another name
+// and conflict with ntctl itself.
+const FieldManager = "ntctl"
+
+func init() { kube.ManagedFieldsManager = FieldManager }
+
 // ErrNotReady means the release was applied but did not become ready in time.
 var ErrNotReady = errors.New("workloads did not become ready in time")
 
@@ -136,7 +144,10 @@ type UpgradeResult struct {
 // the operator set are carried over, so new image tags and defaults land. If
 // it does not become ready, Helm rolls back to the last working revision when
 // there is one.
-func Upgrade(ctx context.Context, cfg *action.Configuration, ch *chart.Loaded, vals map[string]any, name, namespace string, timeout time.Duration) (UpgradeResult, error) {
+//
+// With force, a server-side apply takes over fields another field manager
+// owns, instead of failing on them.
+func Upgrade(ctx context.Context, cfg *action.Configuration, ch *chart.Loaded, vals map[string]any, name, namespace string, timeout time.Duration, force bool) (UpgradeResult, error) {
 	before, err := history(cfg, name)
 	if err != nil {
 		return UpgradeResult{}, err
@@ -154,6 +165,7 @@ func Upgrade(ctx context.Context, cfg *action.Configuration, ch *chart.Loaded, v
 	// Follow whatever apply method the release was made with, as `helm
 	// upgrade` does, so releases installed by Helm 3 keep client-side apply.
 	up.ServerSideApply = "auto"
+	up.ForceConflicts = force
 	up.WaitStrategy = kube.StatusWatcherStrategy
 	up.RollbackOnFailure = true
 	up.Timeout = timeout

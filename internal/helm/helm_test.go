@@ -61,7 +61,7 @@ func TestUpgradeRollsBackToTheLastWorkingRevision(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 	f.notReady(true)
-	res, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "2"}, "rel", "ns", time.Minute)
+	res, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "2"}, "rel", "ns", time.Minute, false)
 	if !errors.Is(err, ErrNotReady) {
 		t.Fatalf("err = %v, want ErrNotReady", err)
 	}
@@ -85,7 +85,7 @@ func TestUpgradeWithNothingToRollBackTo(t *testing.T) {
 	if _, err := Install(ctx, f.cfg, tinyChart(), nil, "rel", "ns", time.Minute, nil); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("install err = %v, want ErrNotReady", err)
 	}
-	res, err := Upgrade(ctx, f.cfg, tinyChart(), nil, "rel", "ns", time.Minute)
+	res, err := Upgrade(ctx, f.cfg, tinyChart(), nil, "rel", "ns", time.Minute, false)
 	if err == nil {
 		t.Fatal("upgrade of a never-ready release should fail while it stays unready")
 	}
@@ -103,12 +103,12 @@ func TestUpgradeRollbackSeenPastMaxHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 12; i++ {
-		if _, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": fmt.Sprint(i)}, "rel", "ns", time.Minute); err != nil {
+		if _, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": fmt.Sprint(i)}, "rel", "ns", time.Minute, false); err != nil {
 			t.Fatalf("upgrade %d: %v", i, err)
 		}
 	}
 	f.notReady(true)
-	res, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "bad"}, "rel", "ns", time.Minute)
+	res, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "bad"}, "rel", "ns", time.Minute, false)
 	if !errors.Is(err, ErrNotReady) {
 		t.Fatalf("err = %v, want ErrNotReady", err)
 	}
@@ -156,7 +156,7 @@ func TestUpgradeKeepsValues(t *testing.T) {
 	if _, err := Install(ctx, f.cfg, tinyChart(), map[string]any{"v": "1", "keep": "me"}, "rel", "ns", time.Minute, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "2"}, "rel", "ns", time.Minute); err != nil {
+	if _, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "2"}, "rel", "ns", time.Minute, false); err != nil {
 		t.Fatal(err)
 	}
 	cur, _ := Current(f.cfg, "rel")
@@ -171,7 +171,7 @@ func TestRollbackRestoresAnEarlierRevision(t *testing.T) {
 	if _, err := Install(ctx, f.cfg, tinyChart(), map[string]any{"v": "1"}, "rel", "ns", time.Minute, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "2"}, "rel", "ns", time.Minute); err != nil {
+	if _, err := Upgrade(ctx, f.cfg, tinyChart(), map[string]any{"v": "2"}, "rel", "ns", time.Minute, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := Rollback(f.cfg, "rel", 1, time.Minute); err != nil {
@@ -238,7 +238,7 @@ func TestUpgradeTakesTheNewChartsDefaults(t *testing.T) {
 			if !strings.Contains(planned, tc.want) {
 				t.Fatalf("plan renders %q, want %s", planned, tc.want)
 			}
-			if _, err := Upgrade(ctx, f.cfg, taggedChart("2.0.0", "2"), nil, "rel", "ns", time.Minute); err != nil {
+			if _, err := Upgrade(ctx, f.cfg, taggedChart("2.0.0", "2"), nil, "rel", "ns", time.Minute, false); err != nil {
 				t.Fatal(err)
 			}
 			cur, _ := Current(f.cfg, "rel")

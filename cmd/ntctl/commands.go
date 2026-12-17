@@ -300,6 +300,9 @@ type prepared struct {
 	// planned is the upgrade's server-side dry run, when the cluster allowed
 	// one; objects are what the checks ran against, hooks included.
 	planned *helm.Planned
+	// running is what the upgrade is compared with: the current revision,
+	// or after a failed one, what the cluster runs.
+	running baseline
 	objects []manifest.Object
 	// renderValues are the values the objects were rendered with: for an
 	// upgrade, the release's values with the changes on top.

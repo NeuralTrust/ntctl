@@ -67,6 +67,10 @@ type Change struct {
 	SecretKeys *SecretKeys `json:"secretKeys,omitempty"`
 	// Images are the containers whose image changes.
 	Images []ImageChange `json:"images,omitempty"`
+	// Restarts lists the pod-template annotations and labels that change
+	// when nothing else in the resource does, such as a checksum/ annotation
+	// following a Secret: the summary otherwise omits them, yet the pods roll.
+	Restarts []string `json:"restarts,omitempty"`
 	// Unified is the diff of the resource, with Secret values hidden.
 	Unified string `json:"-"`
 }
@@ -176,7 +180,10 @@ func CompareUsing(from, to []manifest.Object, outside Referrer) Result {
 				keys = secretKeys(oldObj, newObj)
 			}
 			if reflect.DeepEqual(on, nn) && keys == nil {
-				continue
+				c.Restarts = templateMeta(oldObj, newObj)
+				if len(c.Restarts) == 0 {
+					continue
+				}
 			}
 			c.Op = Changed
 			c.SecretKeys = keys
@@ -260,6 +267,9 @@ func (r Result) Print(w io.Writer, full bool) {
 			}
 			line += "  " + strings.Join(parts, ", ")
 		}
+		if len(c.Restarts) > 0 {
+			line += "  (pods restart: " + strings.Join(c.Restarts, ", ") + ")"
+		}
 		if c.Kept {
 			line += "  (kept in the cluster, no longer managed)"
 		}
@@ -324,6 +334,30 @@ func images(a, b manifest.Object) []ImageChange {
 			}
 		}
 	}
+	return out
+}
+
+// templateMeta returns the pod-template annotation and label keys that
+// differ between two versions of a workload, sorted. Kubernetes rolls the
+// pods on any of them, checksums and chart labels included.
+func templateMeta(a, b manifest.Object) []string {
+	var out []string
+	for _, field := range []string{"annotations", "labels"} {
+		path := []string{"spec", "template", "metadata", field}
+		x, _ := dig(map[string]any(a), path).(map[string]any)
+		y, _ := dig(map[string]any(b), path).(map[string]any)
+		for k, v := range y {
+			if w, ok := x[k]; !ok || !reflect.DeepEqual(v, w) {
+				out = append(out, k)
+			}
+		}
+		for k := range x {
+			if _, ok := y[k]; !ok {
+				out = append(out, k)
+			}
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 

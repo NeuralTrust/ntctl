@@ -80,10 +80,40 @@ func compare(t *testing.T, to string) Result {
 }
 
 func TestNothingMeaningfulChanged(t *testing.T) {
-	// A new chart version and new checksums alone are not changes.
-	to := strings.NewReplacer("neuraltrust-platform-3.0.2", "neuraltrust-platform-3.0.3", `"3.0.2"`, `"3.0.3"`, "checksum/config: aaa", "checksum/config: bbb").Replace(base)
+	// A new chart version on the objects' own labels is not a change.
+	to := strings.NewReplacer("neuraltrust-platform-3.0.2", "neuraltrust-platform-3.0.3", `"3.0.2"`, `"3.0.3"`).Replace(base)
 	if r := compare(t, to); !r.Empty() {
-		t.Fatalf("volatile labels and checksums should not count: %+v", r.Changes)
+		t.Fatalf("volatile labels should not count: %+v", r.Changes)
+	}
+}
+
+// A new checksum in the pod template rolls the pods, so it is listed even
+// when nothing else in the workload changes (AUT-1177).
+func TestPodTemplateOnlyChangesRestartPods(t *testing.T) {
+	to := strings.NewReplacer("checksum/config: aaa", "checksum/config: bbb").Replace(base)
+	r := compare(t, to)
+	if len(r.Changes) != 1 || r.Changes[0].Name != "proxy" || r.Changes[0].Op != Changed || strings.Join(r.Changes[0].Restarts, ",") != "checksum/config" {
+		t.Fatalf("changes = %+v", r.Changes)
+	}
+	if len(r.Blocking()) != 0 {
+		t.Fatalf("a restart is safe: %+v", r.Blocking())
+	}
+	var out bytes.Buffer
+	r.Print(&out, false)
+	if !strings.Contains(out.String(), "~ Deployment/proxy  (pods restart: checksum/config)") || !strings.Contains(out.String(), "0 added, 1 changed, 0 removed") {
+		t.Fatalf("print:\n%s", out.String())
+	}
+	// So does a new chart label in the pod template, and a real change
+	// elsewhere in the workload is shown as its diff instead.
+	labelled := func(v string) string {
+		return strings.Replace(base, "        checksum/config: aaa", "        checksum/config: aaa\n      labels:\n        helm.sh/chart: neuraltrust-platform-"+v, 1)
+	}
+	if r := Compare(parse(t, labelled("3.0.2")), parse(t, labelled("3.0.3"))); len(r.Changes) != 1 || strings.Join(r.Changes[0].Restarts, ",") != "helm.sh/chart" {
+		t.Fatalf("label: %+v", r.Changes)
+	}
+	to = strings.NewReplacer("checksum/config: aaa", "checksum/config: bbb", "replicas: 2", "replicas: 3").Replace(base)
+	if r := compare(t, to); len(r.Changes) != 1 || r.Changes[0].Restarts != nil || r.Changes[0].Unified == "" {
+		t.Fatalf("with another change: %+v", r.Changes)
 	}
 }
 
