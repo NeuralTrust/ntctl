@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"encoding/base64"
+	"net"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -30,8 +32,10 @@ func (v Value) Describe() string {
 	return ""
 }
 
-// Datastore is a PostgreSQL or Redis the release's workloads connect to, as
-// they read it from their environment. Kind is "postgres" or "redis".
+// Datastore is a PostgreSQL, Redis or ClickHouse the release's workloads
+// connect to, as they read it from their environment. Kind is "postgres",
+// "redis", "clickhouse" (the native protocol, Host is host:port) or
+// "clickhouse-http" (Host is the endpoint URL).
 type Datastore struct {
 	Kind     string `json:"kind"`
 	Host     Value  `json:"host"`
@@ -45,9 +49,10 @@ type Datastore struct {
 	// aws, azure or gcp for a cloud IAM token, which only the workloads'
 	// identity can mint.
 	Login Value `json:"login,omitempty"`
-	// TLS, Insecure and CA are Redis's: whether to use TLS, whether to skip
-	// verifying the server, and the Secret key holding the CA bundle the
-	// workloads trust instead of the system roots.
+	// TLS is whether to use TLS (Redis and native ClickHouse). Insecure and
+	// CA are Redis's: whether to skip verifying the server, and the Secret
+	// key holding the CA bundle the workloads trust instead of the system
+	// roots.
 	TLS      Value `json:"tls,omitempty"`
 	Insecure Value `json:"insecure,omitempty"`
 	CA       Value `json:"ca,omitempty"`
@@ -57,15 +62,20 @@ type Datastore struct {
 
 // Name describes the datastore without credentials, for progress lines.
 func (d Datastore) Name() string {
-	what := map[string]string{"postgres": "PostgreSQL", "redis": "Redis"}[d.Kind]
+	what := map[string]string{"postgres": "PostgreSQL", "redis": "Redis", "clickhouse": "ClickHouse", "clickhouse-http": "ClickHouse HTTP"}[d.Kind]
 	host := d.Host.Literal
+	if d.Kind == "clickhouse-http" {
+		if u, err := url.Parse(host); err == nil && u.Host != "" {
+			host = u.Host
+		}
+	}
 	if d.Host.Secret != "" {
 		host = "(host from Secret " + d.Host.Secret + ")"
 	}
 	if d.Port.Literal != "" && d.Host.Secret == "" {
 		host += ":" + d.Port.Literal
 	}
-	if d.User.Literal != "" && d.Kind == "postgres" {
+	if d.User.Literal != "" && d.Kind != "redis" {
 		host = d.User.Literal + "@" + host
 	}
 	if d.Database.Literal != "" {
@@ -121,13 +131,20 @@ var families = []family{
 	// TrustGate (REDIS_TLS_ENABLED) and TrustGuard (REDIS_TLS).
 	{kind: "redis", host: []string{"REDIS_HOST"}, port: []string{"REDIS_PORT"}, user: []string{"REDIS_USERNAME"}, password: []string{"REDIS_PASSWORD"},
 		login: []string{"REDIS_LOGIN"}, tls: []string{"REDIS_TLS_ENABLED", "REDIS_TLS"}, insecure: []string{"REDIS_TLS_INSECURE_VERIFY"}, caFile: []string{"REDIS_TLS_CA_FILE"}},
+	// DataCore (CLICKHOUSE_USER, CLICKHOUSE_TLS) and AlertEngine
+	// (CLICKHOUSE_USERNAME, CLICKHOUSE_SECURE), on the native protocol. They
+	// create their databases themselves, so none is checked.
+	{kind: "clickhouse", host: []string{"CLICKHOUSE_ADDR"}, user: []string{"CLICKHOUSE_USER", "CLICKHOUSE_USERNAME"}, password: []string{"CLICKHOUSE_PASSWORD"},
+		tls: []string{"CLICKHOUSE_TLS", "CLICKHOUSE_SECURE"}},
+	// The ClickStack collector, over HTTP: the endpoint's scheme says TLS.
+	{kind: "clickhouse-http", host: []string{"CLICKHOUSE_ENDPOINT"}, user: []string{"CLICKHOUSE_USER"}, password: []string{"CLICKHOUSE_PASSWORD"}},
 }
 
 // SecretKeys returns the keys a Secret the release does not render holds in
 // the cluster, or nil when it does not exist (yet).
 type SecretKeys func(secret string) []string
 
-// Datastores returns the PostgreSQL and Redis instances the release's
+// Datastores returns the PostgreSQL, Redis and ClickHouse instances the release's
 // workloads connect to that the release does not run itself: a host that is
 // one of its own Services is left out, since it does not exist before the
 // release does. Each comes once per identity that logs in to it. keys says
@@ -158,7 +175,7 @@ func Datastores(objs []Object, keys SecretKeys) []Datastore {
 				env := effectiveEnv(c, ns)
 				for _, f := range families {
 					d, ok := f.resolve(env, c, pod)
-					if !ok || ownService(d.Host.Literal, services) {
+					if !ok || ownService(d.hostname(), services) {
 						continue
 					}
 					k := d.key()
@@ -202,6 +219,8 @@ func (f family) resolve(env map[string]Value, c any, pod map[string]any) (Datast
 	d.Insecure = get(f.insecure)
 	if f.kind == "redis" {
 		d.TLS = env[redisTLSVar(c)]
+	} else {
+		d.TLS = get(f.tls)
 	}
 	if path := get(f.caFile).Literal; path != "" {
 		d.CA = mountedSecretKey(c, pod, path)
@@ -232,6 +251,22 @@ func redisTLSVar(c any) string {
 		return "REDIS_TLS_ENABLED"
 	}
 	return "REDIS_TLS"
+}
+
+// hostname is the host the datastore's Host names, without a port or scheme.
+func (d Datastore) hostname() string {
+	h := d.Host.Literal
+	switch d.Kind {
+	case "clickhouse-http":
+		if u, err := url.Parse(h); err == nil {
+			return u.Hostname()
+		}
+	case "clickhouse":
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			return host
+		}
+	}
+	return h
 }
 
 // ownService reports whether host is one of the release's own Services, by
@@ -324,7 +359,7 @@ func renderedData(objs []Object) envData {
 
 // credentialKeys are the variables whose value is a credential: they are
 // always read from their Secret, even one the release renders.
-var credentialKeys = map[string]bool{"DB_PASSWORD": true, "POSTGRES_PASSWORD": true, "REDIS_PASSWORD": true}
+var credentialKeys = map[string]bool{"DB_PASSWORD": true, "POSTGRES_PASSWORD": true, "REDIS_PASSWORD": true, "CLICKHOUSE_PASSWORD": true}
 
 // effectiveEnv is the environment a container sees, as Kubernetes builds it:
 // envFrom in order, later sources winning, then env on top. The value of a

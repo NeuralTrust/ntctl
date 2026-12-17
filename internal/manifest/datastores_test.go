@@ -310,3 +310,117 @@ func TestRedisTLSVar(t *testing.T) {
 		}
 	}
 }
+
+// clickhouseDatastores is shaped like the chart's external render on a
+// managed ClickHouse: DataCore and AlertEngine on the native port, each with
+// its own variable names, the collector on the HTTP endpoint, and the
+// watchdog with a user and password but no address.
+const clickhouseDatastores = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: datacore-env-vars}
+data: {CLICKHOUSE_ADDR: "ch.example.com:9440", CLICKHOUSE_DATABASE: default, CLICKHOUSE_TLS: "true"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: alertengine-env-vars}
+data: {CLICKHOUSE_ADDR: "ch.example.com:9440", CLICKHOUSE_DATABASE: default, CLICKHOUSE_USERNAME: nt, CLICKHOUSE_SECURE: "true"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: datacore}
+spec:
+  template:
+    spec:
+      containers:
+        - name: datacore
+          image: registry.example.com/datacore:v1
+          envFrom: [{configMapRef: {name: datacore-env-vars}}]
+          env:
+            - {name: CLICKHOUSE_USER, value: nt}
+            - {name: CLICKHOUSE_PASSWORD, valueFrom: {secretKeyRef: {name: ext-ch, key: password}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: alertengine-api}
+spec:
+  template:
+    spec:
+      containers:
+        - name: alertengine
+          image: registry.example.com/alertengine:v1
+          envFrom: [{configMapRef: {name: alertengine-env-vars}}]
+          env:
+            - {name: CLICKHOUSE_PASSWORD, valueFrom: {secretKeyRef: {name: ext-ch, key: password}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: clickstack-collector}
+spec:
+  template:
+    spec:
+      containers:
+        - name: collector
+          image: registry.example.com/clickstack-otel-collector:v1
+          env:
+            - {name: CLICKHOUSE_PASSWORD, valueFrom: {secretKeyRef: {name: ext-ch, key: password}}}
+            - {name: CLICKHOUSE_ENDPOINT, value: "https://ch.example.com:8443"}
+            - {name: CLICKHOUSE_USER, value: nt}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: neuraltrust-watchdog}
+spec:
+  template:
+    spec:
+      containers:
+        - name: watchdog
+          image: registry.example.com/watchdog:v1
+          env:
+            - {name: CLICKHOUSE_USER, value: nt}
+            - {name: CLICKHOUSE_PASSWORD, valueFrom: {secretKeyRef: {name: ext-ch, key: password}}}
+`
+
+func TestDatastoresClickHouse(t *testing.T) {
+	got := Datastores(parse(t, clickhouseDatastores), nil)
+	pw := Value{Secret: "ext-ch", Key: "password"}
+	want := []Datastore{
+		{Kind: "clickhouse", Host: Value{Literal: "ch.example.com:9440"}, User: Value{Literal: "nt"}, Password: pw, TLS: Value{Literal: "true"},
+			By: []string{"Deployment/datacore", "Deployment/alertengine-api"}},
+		{Kind: "clickhouse-http", Host: Value{Literal: "https://ch.example.com:8443"}, User: Value{Literal: "nt"}, Password: pw,
+			By: []string{"Deployment/clickstack-collector"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+	if n := got[0].Name(); n != "ClickHouse nt@ch.example.com:9440" {
+		t.Errorf("Name() = %q", n)
+	}
+	if n := got[1].Name(); n != "ClickHouse HTTP nt@ch.example.com:8443" {
+		t.Errorf("Name() = %q", n)
+	}
+}
+
+// The in-cluster ClickHouse is the release's own Service, on either protocol.
+func TestDatastoresSkipsTheReleasesClickHouse(t *testing.T) {
+	objs := parse(t, `
+apiVersion: v1
+kind: Service
+metadata: {name: clickhouse}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: datacore}
+spec:
+  template:
+    spec:
+      containers:
+        - name: datacore
+          env:
+            - {name: CLICKHOUSE_ADDR, value: "clickhouse:9000"}
+            - {name: CLICKHOUSE_ENDPOINT, value: "http://clickhouse.ns.svc.cluster.local:8123"}
+`)
+	if got := Datastores(objs, nil); len(got) != 0 {
+		t.Fatalf("the release's own ClickHouse was listed: %+v", got)
+	}
+}

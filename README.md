@@ -673,9 +673,9 @@ account token. It is deleted when the check ends, whatever the outcome.
 
 ### Datastores
 
-The same pod checks the PostgreSQL and Redis the release connects to when it
-does not run them itself (`global.postgresql.deploy: false`,
-`global.redis.deploy: false`). ntctl reads each workload's settings from the
+The same pod checks the PostgreSQL, Redis and ClickHouse the release connects
+to when it does not run them itself (`global.postgresql.deploy: false`,
+`global.redis.deploy: false`, `infrastructure.clickhouse.deploy: false`). ntctl reads each workload's settings from the
 rendered manifest, so a value set for one service only is checked for that
 service. For each datastore the pod resolves the name, connects, sets up TLS
 as the workloads would, and logs in:
@@ -683,13 +683,19 @@ as the workloads would, and logs in:
 - PostgreSQL with the user, password and database the workloads use, and their
   `sslMode`;
 - Redis with `AUTH` and `PING`, over TLS when `global.redis.tls` is set, with
-  the CA in `global.redis.caSecret`.
+  the CA in `global.redis.caSecret`;
+- ClickHouse as DataCore and AlertEngine reach it, on the native port
+  (`global.clickhouse.nativePort`), and as the telemetry collector does, with
+  `SELECT 1` on the HTTP port (`global.clickhouse.httpPort`). Both use TLS
+  when `global.clickhouse.tls` is `true`, a YAML boolean: the string `"true"`
+  leaves TLS off. The services create their databases themselves, so none is
+  checked.
 
 The password is read inside the pod from the Secret the workloads read it
 from; ntctl never reads it, and no output shows it. A login with a cloud IAM
 token (`global.postgresql.authMode: iam` or `global.redis.authMode: iam`) is
-checked up to TLS only, because only the workloads' own identity can mint the token; the
-result says so.
+checked up to TLS only, because only the workloads' own identity can mint the
+token; the result says so.
 
 `NT-PF-014` names the datastore, the step, the error from the server, the
 Secret the password came from and the workloads that use it:
@@ -698,7 +704,7 @@ Secret the password came from and the workloads that use it:
 |---|---|
 | `config` | A setting is missing or invalid, such as the port |
 | `dns`, `tcp` | As above |
-| `tls` | The TLS settings do not match the server: `sslMode`, `global.redis.tls`, or a CA the pod cannot verify the certificate with |
+| `tls` | The TLS settings do not match the server: `sslMode`, `global.redis.tls`, `global.clickhouse.tls`, or a CA the pod cannot verify the certificate with |
 | `auth` | The server refuses the user or the password |
 | `database` | The login works, but the database does not exist or the user may not use it |
 | `server` | The server answers with something else, such as an error or a protocol it does not speak |

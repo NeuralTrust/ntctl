@@ -27,8 +27,8 @@ or OOM-killed containers, pods that cannot be scheduled, volumes and Jobs that
 never finish, endpoints without an address, a database or Redis refusing a
 login). Each finding has a code and a fix. Changes nothing, apart from one
 short-lived pod that checks the release reaches what it dials outside the
-cluster, and reaches and logs in to its own PostgreSQL and Redis
-(--egress-probe=false skips it). Works on installs made with plain
+cluster, and reaches and logs in to its own PostgreSQL, Redis and
+ClickHouse (--egress-probe=false skips it). Works on installs made with plain
 Helm too.
 
 Exits 0 when nothing fails, 3 when a check fails, and 4 when the namespace has

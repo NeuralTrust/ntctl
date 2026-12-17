@@ -33,13 +33,13 @@ type egressFlags struct {
 }
 
 func (e *egressFlags) register(fs *flag.FlagSet) {
-	fs.BoolVar(&e.on, "egress-probe", true, "check from a short-lived pod in the namespace that the cluster reaches the endpoints the release dials outside it (DNS, connection, TLS, proxy), and reaches and logs in to its own PostgreSQL and Redis")
+	fs.BoolVar(&e.on, "egress-probe", true, "check from a short-lived pod in the namespace that the cluster reaches the endpoints the release dials outside it (DNS, connection, TLS, proxy), and reaches and logs in to its own PostgreSQL, Redis and ClickHouse")
 	fs.StringVar(&e.image, "egress-probe-image", "", "image for that pod (default: ntctl's own image for this version, from global.imageRegistry when set)")
 }
 
 // egressCheck runs the in-cluster probe for a release with these values and
 // rendered objects: the endpoints it dials outside the cluster (NT-PF-013)
-// and the PostgreSQL and Redis it connects to that it does not run itself
+// and the PostgreSQL, Redis and ClickHouse it connects to that it does not run itself
 // (NT-PF-014), from one pod. It returns a result for each it checked, none,
 // having said why when it matters, when there is nothing to probe, the probe
 // is off, there is no image for this build (a development build), or the
