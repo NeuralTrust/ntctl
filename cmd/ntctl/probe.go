@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -185,21 +186,30 @@ func (o *opts) renderedObjects(ctx context.Context, p *prepared) ([]manifest.Obj
 	return manifest.Parse(rendered)
 }
 
-// runProbe is the hidden `ntctl probe` the probe pod runs: it checks each
-// --addr and each datastore in --datastores, and prints one JSON report for
-// ntctl to read from the log.
+// runProbe is the hidden `ntctl probe`. The probe pod runs it with each
+// --addr and each datastore in --datastores, and it prints one JSON report for
+// ntctl to read from the log. The chart's preflight hook runs it with
+// --release, the release's workloads as the chart renders them, and
+// --report text: it plans the same checks as `ntctl preflight`, prints them as
+// preflight does, and fails when one does, which stops the install or upgrade.
 func runProbe(ctx context.Context, args []string, out io.Writer) error {
 	var addrs stringList
-	var caFile, datastores string
+	var caFile, datastores, release, secretsDir, report string
 	var timeout time.Duration
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(out)
 	fs.Var(&addrs, "addr", "host:port to reach (repeatable)")
 	fs.StringVar(&datastores, "datastores", "", "JSON list of the datastores to log in to; passwords are read from the environment")
+	fs.StringVar(&release, "release", "", "the release's rendered workloads and the ConfigMaps and Secrets they read, as a file or env:<VAR>; plans the checks from them")
+	fs.StringVar(&secretsDir, "secrets-dir", probe.SecretsDir, "with --release: where the Secret keys the workloads read are mounted, as <dir>/<secret>/<key>")
+	fs.StringVar(&report, "report", "json", "json (for ntctl to read) or text (for a person, and a failing exit code when a check fails)")
 	fs.StringVar(&caFile, "ca-file", "", "PEM bundle trusted next to the system roots")
 	fs.DurationVar(&timeout, "timeout", 10*time.Second, "time allowed for each address")
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	if report != "json" && report != "text" {
+		return fmt.Errorf("probe: --report must be json or text, not %q", report)
 	}
 	var ts []probe.Target
 	if datastores != "" {
@@ -207,10 +217,29 @@ func runProbe(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("probe: --datastores: %w", err)
 		}
 	}
-	if len(addrs) == 0 && len(ts) == 0 {
-		return errors.New("probe: give at least one --addr or --datastores")
-	}
 	o := probe.Options{CAFile: caFile, Timeout: timeout}
+	var skipped []string
+	if release != "" {
+		text, err := readRelease(release)
+		if err != nil {
+			return fmt.Errorf("probe: --release: %w", err)
+		}
+		objs, err := manifest.Parse(text)
+		if err != nil {
+			return fmt.Errorf("probe: --release: %w", err)
+		}
+		plan, err := probe.FromRelease(objs, secretsDir)
+		if err != nil {
+			return fmt.Errorf("probe: %w", err)
+		}
+		addrs = append(addrs, plan.Addrs...)
+		ts = append(ts, plan.Datastores...)
+		skipped = plan.Skipped
+		o.Getenv = plan.Getenv
+	}
+	if len(addrs) == 0 && len(ts) == 0 && release == "" {
+		return errors.New("probe: give at least one --addr, --datastores or --release")
+	}
 	var rs []probe.Result
 	if len(addrs) > 0 {
 		r, err := probe.CheckAll(ctx, addrs, o)
@@ -226,5 +255,54 @@ func runProbe(ctx context.Context, args []string, out io.Writer) error {
 		}
 		rs = append(rs, r...)
 	}
-	return probe.Encode(out, rs)
+	if report == "json" {
+		return probe.Encode(out, rs)
+	}
+	return printProbe(out, rs, len(addrs) > 0, len(ts) > 0 || len(skipped) > 0, skipped)
+}
+
+// readRelease reads --release: a file, or env:<VAR> for the variable the
+// chart's preflight hook passes the workloads in.
+func readRelease(src string) (string, error) {
+	if name, ok := strings.CutPrefix(src, "env:"); ok {
+		v, set := os.LookupEnv(name)
+		if !set {
+			return "", fmt.Errorf("%s is not set", name)
+		}
+		return v, nil
+	}
+	b, err := os.ReadFile(src) // #nosec G304 -- path chosen by the operator
+	return string(b), err
+}
+
+// printProbe prints the probe's results as `ntctl preflight` prints them, and
+// returns errPreflight when one failed.
+func printProbe(out io.Writer, rs []probe.Result, egress, datastores bool, skipped []string) error {
+	var endpoints, stores []probe.Result
+	for _, r := range rs {
+		if r.Kind == "" {
+			endpoints = append(endpoints, r)
+		} else {
+			stores = append(stores, r)
+		}
+	}
+	var results []preflight.Result
+	if egress {
+		results = append(results, preflight.Egress(endpoints, nil))
+	}
+	if datastores {
+		results = append(results, preflight.Datastores(stores, skipped, nil))
+	}
+	if len(results) == 0 {
+		_, err := fmt.Fprintln(out, "Nothing to check: the release dials nothing outside the cluster and runs its own datastores.")
+		return err
+	}
+	if err := preflight.Print(out, results, false); err != nil {
+		return err
+	}
+	if preflight.Failed(results) {
+		fmt.Fprintln(out, "\nStopped before anything changed. Fix the above and run the install or upgrade again, or set global.preflight.enabled=false to skip this check.")
+		return errPreflight
+	}
+	return nil
 }
