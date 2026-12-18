@@ -754,6 +754,19 @@ images. Mirror it along with the platform's images. If the image cannot be
 pulled, the check is a warning and the install goes on. To use another image,
 pass `--egress-probe-image`; to skip the check, pass `--egress-probe=false`.
 
+### Installs without ntctl
+
+A release installed with plain Helm, Flux or Argo CD can run the same check
+as a hook: set `global.preflight.enabled: true` in the chart's values. Before
+each install or upgrade, a Job runs ntctl's image with the workloads the chart
+renders and the Secret keys they read. It plans the endpoints and datastores
+as `ntctl preflight` does and prints the same report. A failure stops the
+install or upgrade before anything changes; read it with
+`kubectl logs job/neuraltrust-platform-preflight`. The chart's CI checks that
+the hook plans exactly what `ntctl preflight` plans for every documented
+install shape. Installs made with ntctl need no hook: ntctl runs the check
+itself.
+
 ## When something is wrong
 
 ```sh

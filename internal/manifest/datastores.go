@@ -389,7 +389,7 @@ func effectiveEnv(c any, r envData) map[string]Value {
 		// it holds in the cluster: each becomes a read of that key, falling
 		// back to what earlier sources set.
 		if prefix == "" && r.keys != nil {
-			vars := familyVars()
+			vars := FamilyVars()
 			for _, k := range r.keys(name) {
 				if slices.Contains(vars, k) {
 					env[k] = Value{Literal: env[k].Literal, Secret: name, Key: k}
@@ -442,8 +442,9 @@ func secretValue(name, secret, key, v string) Value {
 	return Value{Literal: v}
 }
 
-// familyVars are every variable the families read.
-func familyVars() []string {
+// FamilyVars are every variable the datastore families read. The chart's
+// preflight hook keeps the same list.
+func FamilyVars() []string {
 	var out []string
 	for _, f := range families {
 		for _, names := range [][]string{f.host, f.port, f.user, f.password, f.database, f.sslMode, f.login, f.tls, f.insecure, f.caFile} {
