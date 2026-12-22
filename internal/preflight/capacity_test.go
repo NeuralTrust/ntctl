@@ -200,3 +200,72 @@ func TestCapacityShortfallWarnsWhenNodesCanBeAdded(t *testing.T) {
 		t.Fatalf("no matching node must still fail: %s", r.Message)
 	}
 }
+
+// upgradeIn is a single 4 vCPU / 7.5 GiB node, as in a small kind cluster,
+// running an upgrade of the release in namespace neuraltrust.
+func upgradeIn(rolling map[string]bool) Input {
+	w := cnode("w1", 4000, 15*gi/2, nil)
+	g := manifest.PodGroup{
+		Workloads: []string{"Deployment/app", "Deployment/api", "StatefulSet/postgresql"},
+		CPUMilli:  2000, Memory: 4 * gi,
+		Pods: []manifest.Pod{
+			{Workload: "Deployment/app", CPUMilli: 500, Memory: 3 * gi / 2, Surge: 1},
+			{Workload: "Deployment/api", CPUMilli: 500, Memory: 3 * gi / 2, Surge: 1},
+			{Workload: "StatefulSet/postgresql", CPUMilli: 1000, Memory: 1 * gi},
+		},
+	}
+	in := capIn([]detect.Node{w}, g)
+	in.Mode = ForUpgrade
+	in.Rolling = rolling
+	return in
+}
+
+func TestCapacityCountsTheSurgeOfRollingDeployments(t *testing.T) {
+	// 4 GiB of 7.5 is 53%: fits once upgraded. Both Deployments roll and
+	// each surges one 1.5 GiB pod: 7 GiB is 93%, still fits.
+	in := upgradeIn(map[string]bool{"Deployment/app": true, "Deployment/api": true, "StatefulSet/postgresql": true})
+	r := capacity(in)
+	if r.Severity == Fail || strings.Contains(r.Message, "while it rolls") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+	if !strings.Contains(strings.Join(r.Detail, "\n"), "2 surge pods more need 1.0 vCPU and 3.0 GiB") {
+		t.Errorf("detail should show the surge: %v", r.Detail)
+	}
+	// Another namespace takes 1 GiB: 4 GiB of 6.5 fits (62%), but with the
+	// surge 7 GiB of 6.5 does not.
+	in.Cluster.NodeList[0].Used["kube-system"] = detect.Usage{Memory: 1 * gi}
+	r = capacity(in)
+	if r.Severity != Warn || !strings.Contains(r.Message, "not while it rolls: memory for") || !strings.Contains(r.Message, "stay Pending") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+	if !strings.Contains(r.Fix, "scale the release's application Deployments to 0") {
+		t.Errorf("fix: %s", r.Fix)
+	}
+}
+
+func TestCapacityIgnoresSurgeOfDeploymentsThatDoNotRoll(t *testing.T) {
+	// Only the StatefulSet changes: no Deployment surges.
+	in := upgradeIn(map[string]bool{"StatefulSet/postgresql": true})
+	in.Cluster.NodeList[0].Used["kube-system"] = detect.Usage{Memory: 1 * gi}
+	r := capacity(in)
+	if r.Severity != OK || strings.Contains(strings.Join(r.Detail, "\n"), "surge") {
+		t.Fatalf("got %s: %s %v", r.Severity, r.Message, r.Detail)
+	}
+	// Nil Rolling (an install, or an unreadable current manifest) leaves
+	// surge out altogether.
+	in = upgradeIn(nil)
+	in.Cluster.NodeList[0].Used["kube-system"] = detect.Usage{Memory: 1 * gi}
+	if r := capacity(in); r.Severity != OK {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+}
+
+func TestCapacitySteadyStateShortfallStillFails(t *testing.T) {
+	// Not enough room even once upgraded: the steady-state failure wins over
+	// the surge warning.
+	in := upgradeIn(map[string]bool{"Deployment/app": true, "Deployment/api": true})
+	in.Cluster.NodeList[0].Used["kube-system"] = detect.Usage{Memory: 4 * gi}
+	if r := capacity(in); r.Severity != Fail || strings.Contains(r.Message, "while it rolls") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+}
