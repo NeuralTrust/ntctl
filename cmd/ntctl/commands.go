@@ -406,10 +406,18 @@ func (o *opts) prepare(ctx context.Context, mode preflight.Mode, willCreate map[
 	if err != nil {
 		return nil, err
 	}
+	// The workloads this upgrade rolls, so capacity also counts their
+	// rolling-update surge. An unreadable current manifest leaves it out.
+	var rolling map[string]bool
+	if mode == preflight.ForUpgrade && current != nil {
+		if before, err := manifest.Parse(current.Manifest); err == nil {
+			rolling = manifest.Rolled(before, objs)
+		}
+	}
 	results, err := preflight.Run(ctx, preflight.Input{
 		Mode: mode, Release: o.release, Namespace: o.kube.Namespace, ReleaseExists: current != nil,
 		Cluster: cluster, Needs: manifest.Analyse(objs), Platform: platform, WillCreate: willCreate,
-		IngressProvider: provider, NamespaceLabels: nsLabels, IgnoreCapacity: o.ignoreCapacity,
+		IngressProvider: provider, NamespaceLabels: nsLabels, IgnoreCapacity: o.ignoreCapacity, Rolling: rolling,
 		DeploymentMode: values.DeploymentMode(renderVals), Resolve: net.DefaultResolver.LookupHost,
 		InlineAdminPassword: values.InlineAdminPassword(renderVals),
 		Secrets: func(ctx context.Context, name string) ([]string, bool, error) {
