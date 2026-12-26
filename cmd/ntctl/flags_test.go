@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -8,6 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	release "helm.sh/helm/v4/pkg/release/v1"
+
+	"github.com/NeuralTrust/ntctl/internal/prompt"
 	"github.com/NeuralTrust/ntctl/internal/secrets"
 	"github.com/NeuralTrust/ntctl/internal/values"
 )
@@ -161,5 +167,81 @@ func TestDataPlaneAPIFlag(t *testing.T) {
 		if got := values.Get(vals, "global", "products", "trustguard"); got != true {
 			t.Errorf("%s: --data-plane-api changed the other products: %v", mode, values.Get(vals, "global", "products"))
 		}
+	}
+}
+
+// pipeWith returns the read end of a pipe that holds content: like standard
+// input, it can be read only once.
+func pipeWith(t *testing.T, content string) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	if _, err := w.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestPipedValuesReachTheUpgrade: an upgrade needs the -f values both to plan
+// the change and to build what it applies. Piped values can be read only once
+// and must still reach both.
+func TestPipedValuesReachTheUpgrade(t *testing.T) {
+	const piped = "global:\n  firewall:\n    deploy: false\n  products:\n    trustguard: true\n"
+	for name, file := range map[string]func(*testing.T) string{
+		"standard input": func(t *testing.T) string {
+			old := os.Stdin
+			t.Cleanup(func() { os.Stdin = old })
+			os.Stdin = pipeWith(t, piped)
+			return "-"
+		},
+		"pipe named as a file": func(t *testing.T) string {
+			return fmt.Sprintf("/dev/fd/%d", pipeWith(t, piped).Fd())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := opts{valueFiles: stringList{file(t)}}
+			rel := &release.Release{Config: releaseValues("external", nil), Chart: &chartv2.Chart{Metadata: &chartv2.Metadata{Version: "4.15.0"}}}
+			// Scripted is interactive, so the telemetry question reads the
+			// values too; its answer is the default, no.
+			if _, err := o.planChange(context.Background(), prompt.Scripted(strings.NewReader("\n"), io.Discard), io.Discard, rel, "", tokenOrigin{}, false, true); err != nil {
+				t.Fatal(err)
+			}
+			vals, err := o.effectiveValues(values.Inputs{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := values.Get(vals, "global", "firewall", "deploy"); got != false {
+				t.Errorf("global.firewall.deploy = %v, want the piped false", got)
+			}
+			if got := values.Get(vals, "global", "products", "trustguard"); got != true {
+				t.Errorf("global.products.trustguard = %v, want the piped true", got)
+			}
+		})
+	}
+}
+
+// TestFileValuesAreCopied: flags layered onto the -f values must not change
+// what the next caller gets.
+func TestFileValuesAreCopied(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "v.yaml")
+	if err := os.WriteFile(file, []byte("global:\n  domain: from-file.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := opts{valueFiles: stringList{file}, domain: "from-flag.example.com"}
+	if _, err := o.effectiveValues(values.Inputs{}); err != nil {
+		t.Fatal(err)
+	}
+	files, err := o.fileValues()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values.Get(files, "global", "domain"); got != "from-file.example.com" {
+		t.Errorf("the -f values became %v after a flag was layered on them", got)
 	}
 }

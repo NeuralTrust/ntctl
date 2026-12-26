@@ -38,7 +38,7 @@ func (o *opts) upgradeTelemetry(in *prompt.Prompter, out io.Writer, current map[
 	if _, set := values.OperationalTelemetry(current); set {
 		return nil
 	}
-	files, err := values.Files(o.kube.Settings(), o.valueFiles)
+	files, err := o.fileValues()
 	if err != nil {
 		return err
 	}
