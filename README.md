@@ -400,6 +400,8 @@ Flags every command accepts:
 Flags for `install`, `upgrade`, `preflight` and `render`:
 
 - `-f values.yaml`: any chart value, as with `helm -f`. Repeat it to layer files.
+  `-f -` reads the values from standard input. `install` and `upgrade` then
+  need `--yes`, since they cannot ask for confirmation.
 - `--domain`, `--platform`, `--products`. `--products` is for hybrid installs:
   external and saas installs run TrustGate and TrustGuard, so it is neither
   asked nor accepted there.

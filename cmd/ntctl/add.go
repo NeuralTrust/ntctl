@@ -35,7 +35,7 @@ func (o *opts) addProducts(ctx context.Context, in *prompt.Prompter, out io.Writ
 	if f.print() {
 		return fmt.Errorf("release %q already exists in namespace %q, and --secrets-mode print is for a new install. To add a product, create its token Secrets yourself (see `ntctl install -h` for their names), then run `ntctl upgrade --products <product>`", o.release, o.kube.Namespace)
 	}
-	files, err := values.Files(o.kube.Settings(), o.valueFiles)
+	files, err := o.fileValues()
 	if err != nil {
 		return err
 	}
