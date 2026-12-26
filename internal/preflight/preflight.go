@@ -77,6 +77,11 @@ type Input struct {
 	// IgnoreCapacity turns a capacity failure into a warning, for clusters
 	// meant to run short (a test cluster, or capacity added out of band).
 	IgnoreCapacity bool
+	// Rolling lists the workloads (Kind/name) an upgrade rolls because their
+	// pod template changes (manifest.Rolled). The capacity check then also
+	// needs room for their rolling-update surge. Nil leaves surge out: an
+	// install, or an upgrade whose current manifest could not be read.
+	Rolling map[string]bool
 	// DeploymentMode is the effective global.deploymentMode: only a hybrid
 	// data plane dials a control plane outside the cluster.
 	DeploymentMode string
@@ -600,6 +605,10 @@ func capacity(in Input) Result {
 		label      string
 		need, room detect.Usage
 		pods       []manifest.Pod
+		// surge is what the rolling workloads' surge pods request on top of
+		// need while the upgrade rolls them, and surging how many pods that is.
+		surge   detect.Usage
+		surging int64
 		// free is each node's room now; alloc what each has in total, which
 		// bounds any pod whatever else runs. A pod must fit one node's CPU
 		// and memory together, so these stay per node.
@@ -646,15 +655,40 @@ func capacity(in Input) Result {
 		p.need.CPUMilli += g.CPUMilli
 		p.need.Memory += g.Memory
 		p.pods = append(p.pods, g.Pods...)
+		for _, pod := range g.Pods {
+			if pod.Surge > 0 && in.Rolling[pod.Workload] {
+				p.surge.CPUMilli += pod.Surge * pod.CPUMilli
+				p.surge.Memory += pod.Surge * pod.Memory
+				p.surging += pod.Surge
+			}
+		}
 	}
 
 	worst, binding := 0.0, ""
+	// peak is the tightest pool while the upgrade rolls: its requests plus the
+	// surge pods, which hold their room until the old pods they replace stop.
+	peak, peakBinding := 0.0, ""
 	for _, key := range order {
 		p := pools[key]
 		cpu, mem := ratio(p.need.CPUMilli, p.room.CPUMilli), ratio(p.need.Memory, p.room.Memory)
-		r.Detail = append(r.Detail, fmt.Sprintf("%s, on %s: needs %.1f of %.1f vCPU free (%.0f%%) and %.1f of %.1f GiB free (%.0f%%)",
+		line := fmt.Sprintf("%s, on %s: needs %.1f of %.1f vCPU free (%.0f%%) and %.1f of %.1f GiB free (%.0f%%)",
 			p.label, plural(len(p.nodes), "node"), cores(p.need.CPUMilli), cores(p.room.CPUMilli), cpu*100,
-			gib(p.need.Memory), gib(p.room.Memory), mem*100))
+			gib(p.need.Memory), gib(p.room.Memory), mem*100)
+		if p.surging > 0 {
+			peakCPU := ratio(p.need.CPUMilli+p.surge.CPUMilli, p.room.CPUMilli)
+			peakMem := ratio(p.need.Memory+p.surge.Memory, p.room.Memory)
+			line += fmt.Sprintf("; while the upgrade rolls, %s more need %.1f vCPU and %.1f GiB (%.0f%% and %.0f%% in all)",
+				surgePods(p.surging), cores(p.surge.CPUMilli), gib(p.surge.Memory), peakCPU*100, peakMem*100)
+			if peakCPU > peak {
+				peak, peakBinding = peakCPU, fmt.Sprintf("CPU for %s needs %.0f%% of the %.1f vCPU free on its %s with the %s",
+					p.label, peakCPU*100, cores(p.room.CPUMilli), plural(len(p.nodes), "node"), surgePods(p.surging))
+			}
+			if peakMem > peak {
+				peak, peakBinding = peakMem, fmt.Sprintf("memory for %s needs %.0f%% of the %.1f GiB free on its %s with the %s",
+					p.label, peakMem*100, gib(p.room.Memory), plural(len(p.nodes), "node"), surgePods(p.surging))
+			}
+		}
+		r.Detail = append(r.Detail, line)
 		if cpu > worst {
 			worst, binding = cpu, fmt.Sprintf("CPU for %s needs %.0f%% of the %.1f vCPU free on its %s", p.label, cpu*100, cores(p.room.CPUMilli), plural(len(p.nodes), "node"))
 		}
@@ -698,6 +732,20 @@ func capacity(in Input) Result {
 		r.Severity = Fail
 		r.Message = "not enough room: " + binding + note
 		r.Fix = "Add nodes to that pool, or disable products you do not use with --products. Pods that do not fit stay Pending. On a test cluster, --ignore-capacity installs anyway."
+	case peak > 1:
+		// The upgrade fits once rolled out but not while it rolls. The surge
+		// pods start first and keep their room until the pods they replace
+		// stop, so a data store the upgrade recreates (Recreate strategy, or
+		// a StatefulSet whose pod spec changes) can stay Pending behind them
+		// and the upgrade times out.
+		why := ""
+		if in.Cluster.Autoscaling {
+			why = "; the cluster autoscaler should add a node for the pods that do not fit, which slows the upgrade"
+		}
+		r.Severity = Warn
+		r.Message = "fits once upgraded, but not while it rolls: " + peakBinding + " (each rolling Deployment's maxSurge)" + note + why +
+			"; a data store the upgrade recreates can stay Pending behind the surge pods until the upgrade times out"
+		r.Fix = "Make room for the surge before upgrading: add a node to that pool, or scale the release's application Deployments to 0 so the data stores restart first and the upgrade brings the Deployments back."
 	case worst > capacityWarn:
 		r.Severity = Warn
 		r.Message = fmt.Sprintf("tight: %s, above the %.0f%% that leaves room for a rolling upgrade%s", binding, capacityWarn*100, note)
@@ -889,6 +937,14 @@ func ratio(need, room int64) float64 {
 		return 0
 	}
 	return float64(need) / float64(room)
+}
+
+// surgePods is plural for a count of surge pods, kept as int64.
+func surgePods(n int64) string {
+	if n == 1 {
+		return "1 surge pod"
+	}
+	return fmt.Sprintf("%d surge pods", n)
 }
 
 func plural(n int, noun string) string {

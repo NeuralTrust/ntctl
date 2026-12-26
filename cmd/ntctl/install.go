@@ -211,7 +211,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		return o.addProducts(ctx, in, out, f, origin, rel)
 	}
 
-	files, err := values.Files(o.kube.Settings(), o.valueFiles)
+	files, err := o.fileValues()
 	if err != nil {
 		return err
 	}

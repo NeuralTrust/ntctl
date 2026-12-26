@@ -79,6 +79,11 @@ Then `ntctl install`:
    with Cluster Autoscaler or Karpenter only gets a warning, since it adds
    nodes when pods are pending.
 
+   An upgrade also counts the extra pods its rolling updates start before the
+   old ones stop. When the release fits once upgraded but not while it rolls,
+   it warns: add a node, or scale the application Deployments to 0 so the data
+   stores restart first.
+
    GPU workers also need GPU slots: the nodes they can run on must advertise
    `nvidia.com/gpu` (the NVIDIA device plugin runs there) and have a free slot
    for every worker pod. With CUDA MPS or time-slicing, a node advertises one
@@ -395,6 +400,8 @@ Flags every command accepts:
 Flags for `install`, `upgrade`, `preflight` and `render`:
 
 - `-f values.yaml`: any chart value, as with `helm -f`. Repeat it to layer files.
+  `-f -` reads the values from standard input. `install` and `upgrade` then
+  need `--yes`, since they cannot ask for confirmation.
 - `--domain`, `--platform`, `--products`. `--products` is for hybrid installs:
   external and saas installs run TrustGate and TrustGuard, so it is neither
   asked nor accepted there.

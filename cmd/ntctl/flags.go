@@ -79,6 +79,8 @@ type opts struct {
 	addingOnly bool
 	// loaded is the chart --chart / --version name, loaded once per command.
 	loaded *chart.Loaded
+	// files are the merged -f values, read once per command; see fileValues.
+	files map[string]any
 }
 
 func newFlags(name, summary string, out io.Writer, o *opts, withValues bool) *flag.FlagSet {
@@ -155,10 +157,25 @@ func parseProducts(list string) ([]string, error) {
 	return out, nil
 }
 
+// fileValues returns the merged -f values. A command needs them several times,
+// but standard input (-f -) and other pipes can be read only once, so they are
+// read on the first call and kept. Each caller gets its own copy, because
+// values.Merge changes the maps it is given.
+func (o *opts) fileValues() (map[string]any, error) {
+	if o.files == nil {
+		files, err := values.Files(o.kube.Settings(), o.valueFiles)
+		if err != nil {
+			return nil, err
+		}
+		o.files = orEmpty(files)
+	}
+	return copyMap(o.files), nil
+}
+
 // effectiveValues layers chart-facing values: defaults, then -f files, then
 // explicit flags, the same precedence helm gives --set over -f.
 func (o *opts) effectiveValues(defaults values.Inputs) (map[string]any, error) {
-	files, err := values.Files(o.kube.Settings(), o.valueFiles)
+	files, err := o.fileValues()
 	if err != nil {
 		return nil, err
 	}

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -164,6 +166,89 @@ type Pod struct {
 	// GPU is the pod's nvidia.com/gpu: GPUs, or GPU slots when the device
 	// plugin shares each GPU.
 	GPU int64
+	// Surge is how many pods a rolling update of the workload runs on top of
+	// its replicas while old pods still hold their requests: a Deployment's
+	// maxSurge (25% of replicas, rounded up, by default), and 0 for the
+	// Recreate strategy and for every other kind. A StatefulSet replaces its
+	// pods in place, and a DaemonSet's surge is per node, so neither adds a
+	// pod to a pool's total.
+	Surge int64
+}
+
+// surge is a workload's Pod.Surge for its replica count.
+func surge(o Object, replicas int64) int64 {
+	if o.Kind() != "Deployment" || replicas <= 0 {
+		return 0
+	}
+	if t, _ := dig(o, "spec", "strategy", "type").(string); t == "Recreate" {
+		return 0
+	}
+	return scaledInt(dig(o, "spec", "strategy", "rollingUpdate", "maxSurge"), replicas, "25%")
+}
+
+// scaledInt resolves an int-or-percent field such as maxSurge against the
+// replica count, rounding a percentage up as the Deployment controller does
+// for maxSurge. A missing field takes def; an unreadable one counts as 0.
+func scaledInt(v any, replicas int64, def string) int64 {
+	var s string
+	switch x := v.(type) {
+	case nil:
+		s = def
+	case float64:
+		return max(int64(x), 0)
+	case int64:
+		return max(x, 0)
+	case int:
+		return max(int64(x), 0)
+	case string:
+		s = strings.TrimSpace(x)
+	default:
+		return 0
+	}
+	if pct, ok := strings.CutSuffix(s, "%"); ok {
+		n, err := strconv.ParseInt(pct, 10, 64)
+		if err != nil || n <= 0 {
+			return 0
+		}
+		return (replicas*n + 99) / 100
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// Rolled returns the workloads (Kind/name, as in Pod.Workload) that an
+// upgrade from current to planned rolls: those in both whose pod template
+// changes. A workload new in planned has no old pods to surge past, and one
+// whose template is unchanged is not restarted, so neither is listed.
+func Rolled(current, planned []Object) map[string]bool {
+	before := map[string]any{}
+	for _, o := range current {
+		if workloadKinds[o.Kind()] {
+			before[o.Kind()+"/"+o.Name()] = template(o)
+		}
+	}
+	out := map[string]bool{}
+	for _, o := range planned {
+		if !workloadKinds[o.Kind()] {
+			continue
+		}
+		key := o.Kind() + "/" + o.Name()
+		if old, ok := before[key]; ok && !reflect.DeepEqual(old, template(o)) {
+			out[key] = true
+		}
+	}
+	return out
+}
+
+// template is a workload's pod template, the part whose change rolls it.
+func template(o Object) any {
+	if o.Kind() == "CronJob" {
+		return dig(o, "spec", "jobTemplate", "spec", "template")
+	}
+	return dig(o, "spec", "template")
 }
 
 // gpuResource is the extended resource the NVIDIA device plugin advertises.
@@ -309,7 +394,7 @@ func Analyse(objs []Object) Needs {
 				g.CPUMilli += replicas * podCPU
 				g.Memory += replicas * podMem
 				g.GPU += replicas * podGPU
-				g.Pods = append(g.Pods, Pod{Workload: by, CPUMilli: podCPU, Memory: podMem, GPU: podGPU})
+				g.Pods = append(g.Pods, Pod{Workload: by, CPUMilli: podCPU, Memory: podMem, GPU: podGPU, Surge: surge(o, replicas)})
 			}
 		}
 	}

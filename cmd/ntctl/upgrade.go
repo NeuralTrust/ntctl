@@ -219,7 +219,7 @@ func (o *opts) planChange(ctx context.Context, in *prompt.Prompter, out io.Write
 	if err := o.upgradeTelemetry(in, out, rel.Config); err != nil {
 		return nil, err
 	}
-	files, err := values.Files(o.kube.Settings(), o.valueFiles)
+	files, err := o.fileValues()
 	if err != nil {
 		return nil, err
 	}
