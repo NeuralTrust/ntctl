@@ -17,7 +17,9 @@ The script downloads the release for your OS and architecture and checks it
 against `checksums.txt`. If [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 is installed, it also verifies that `checksums.txt` was signed by this
 repository's release workflow. Set `NTCTL_REQUIRE_SIGNATURE=1` to make that
-mandatory.
+mandatory, `NTCTL_VERSION=v0.1.0` to install one release instead of the latest,
+and `NTCTL_INSTALL_DIR` to choose the directory (by default `/usr/local/bin`
+if it is writable, otherwise `~/.local/bin`).
 
 Prefer to inspect first? Download the script, read it, then run it with `sh`.
 On Windows, download `ntctl_windows_amd64.zip` from
@@ -804,6 +806,8 @@ and a fix for each finding:
 | `NT-DR-026` | OpenShift Routes are not admitted by a router, with the router's reason |
 | `NT-DR-027` | A running container's log shows PostgreSQL or Redis refusing its login (some services only warn and carry on without that store), with the Secret that holds the password |
 | `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots, `NT-PF-013` is the [egress check](#egress-check), and `NT-PF-014` its [datastore check](#datastores) |
+
+Set `NTCTL_DEBUG=1` on any command to print Helm's own log to standard error.
 
 If you need help, send NeuralTrust support a bundle:
 
