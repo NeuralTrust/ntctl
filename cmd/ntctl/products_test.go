@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/NeuralTrust/ntctl/internal/api"
 	"github.com/NeuralTrust/ntctl/internal/prompt"
 	"github.com/NeuralTrust/ntctl/internal/values"
 )
@@ -110,6 +111,11 @@ func TestTokenSecretsOnlyForMissingOnes(t *testing.T) {
 	create, _, err = tokenSecrets(ctx, prompt.Scripted(strings.NewReader(""), &out), &notes, cs, ns, false, vals, []string{"trustguard"}, false, true)
 	if err != nil || len(create) != 1 || out.Len() != 0 {
 		t.Fatalf("placeholders: create = %v, err = %v, asked:\n%s", names(create), err, out.String())
+	}
+	// Signed in, it leaves the token to the console, whose instance is looked up.
+	create, need, err = tokenSecrets(ctx, prompt.Scripted(strings.NewReader(""), &out), &notes, cs, ns, true, vals, []string{"trustguard"}, false, true)
+	if err != nil || len(create) != 0 || len(need[api.TrustGuard]) != 1 {
+		t.Fatalf("signed in: create = %v, need = %v, err = %v", names(create), need, err)
 	}
 }
 

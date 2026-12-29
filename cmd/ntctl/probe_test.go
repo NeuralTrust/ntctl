@@ -172,7 +172,7 @@ func TestPrintUnchecked(t *testing.T) {
 	cs := fake.NewClientset()
 	show := func(on bool, objs []manifest.Object) string {
 		var out bytes.Buffer
-		egressFlags{on: on}.printUnchecked(context.Background(), &out, cs, "nt", objs)
+		egressFlags{on: on}.printUnchecked(context.Background(), &out, cs, "nt", objs, "Run `ntctl preflight --for upgrade`.")
 		return out.String()
 	}
 	if got := show(true, objs); !strings.Contains(got, "Not checked") || !strings.Contains(got, "cache.example.com") || !strings.Contains(got, "ntctl preflight --for upgrade") {

@@ -95,7 +95,7 @@ func (o *opts) addProducts(ctx context.Context, in *prompt.Prompter, out io.Writ
 	if origin.install != nil {
 		origin.install.explicit = true
 	}
-	plan, err := o.planChange(ctx, in, out, rel, "", origin, f.replace, false)
+	plan, err := o.planChange(ctx, in, out, rel, "", origin, f.replace, f.dryRun)
 	if err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func (o *opts) addProducts(ctx context.Context, in *prompt.Prompter, out io.Writ
 		fmt.Fprintln(out, "Every product you chose is already installed; nothing to do.")
 		return nil
 	}
-	vals, err := o.applyChange(ctx, in, out, changeFlags{yes: f.yes, timeout: f.timeout, egress: f.egress}, plan)
+	vals, err := o.applyChange(ctx, in, out, changeFlags{yes: f.yes, dryRun: f.dryRun, timeout: f.timeout, egress: f.egress}, plan)
 	if err != nil || vals == nil {
 		return err
 	}

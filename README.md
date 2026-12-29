@@ -213,6 +213,12 @@ upgrade reuses the values and renames nothing.
 
 ### When only you may create Secrets
 
+`ntctl install --dry-run` asks and checks the cluster as usual, lists every
+Secret and resource the install would create, and stops. Nothing changes in
+the cluster or the console, no file is written, and no password or token is
+asked for. It creates no pod, so it names the addresses and datastores only the
+install itself checks. Remove `--dry-run` from the same command to install.
+
 With `--secrets-mode print`, `install` asks and checks the cluster as usual,
 then changes nothing. It saves the values and prints the `kubectl` commands
 that create the Secrets, with a `<…>` placeholder for every password, token and
@@ -563,7 +569,7 @@ The new product's token Secrets are created as `install` creates them: from
 with input hidden. To add a product with an install token, run
 `ntctl install --products <product> --install-token nti_...` on the installed
 release. Secrets already in place are kept, and a dry run asks for
-nothing. If the install's values name Secrets of their own for that product,
+no token. If the install's values name Secrets of their own for that product,
 those names are kept and ntctl creates nothing for them.
 
 To turn a product off, name it in `--remove-products`. Its workloads are
@@ -760,10 +766,10 @@ and before Helm installs anything. When an address cannot be reached or a
 datastore refuses the login, it stops: nothing is installed, and the
 namespace and Secrets are kept for the next run. `ntctl upgrade` runs it
 after it writes any Secret and before Helm upgrades: a failure leaves the
-release as it was. `ntctl upgrade --dry-run` creates nothing, so it does not
-run the check: it names what it left out, and `ntctl preflight --for upgrade`
-with the same values and `--support-telemetry` flags checks it before you
-upgrade. `ntctl preflight` runs the check when the namespace and its pull
+release as it was. `--dry-run` creates nothing, so it does not
+run the check: it names what it left out. For an upgrade,
+`ntctl preflight --for upgrade` with the same values and `--support-telemetry`
+flags checks it before you upgrade. `ntctl preflight` runs the check when the namespace and its pull
 Secret already exist, and `ntctl doctor` runs it for the installed
 release. A check that cannot run, such as an image that does not pull, is a
 warning and the command goes on.

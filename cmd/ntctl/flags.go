@@ -188,6 +188,7 @@ func (o *opts) effectiveValues(defaults values.Inputs) (map[string]any, error) {
 		return nil, err
 	}
 	defaults.Mode = mode
+	installing := len(defaults.Products) > 0
 	// Defaults only fill what the files leave unset.
 	if values.Get(files, "global", "platform") != nil {
 		defaults.Platform = ""
@@ -212,7 +213,8 @@ func (o *opts) effectiveValues(defaults values.Inputs) (map[string]any, error) {
 	if strings.Contains(cp, "://") || strings.ContainsAny(cp, ":/ ") || (cp != "" && !strings.Contains(cp, ".")) {
 		return nil, fmt.Errorf("--control-plane takes a bare domain such as cp.example.com, not %q", o.controlPlane)
 	}
-	vals = values.Merge(vals, values.Generate(values.Inputs{Mode: mode, ControlPlane: cp, Domain: o.domain, Platform: o.platform, Products: products, Gateway: gateway, OperationalTelemetry: o.telemetry.v}))
+	vals = values.Merge(vals, values.Generate(values.Inputs{Mode: mode, ControlPlane: cp, Domain: o.domain, Platform: o.platform, Gateway: gateway, OperationalTelemetry: o.telemetry.v}))
+	vals = values.Merge(vals, values.SetProducts(products))
 	if o.dataPlane.v != nil {
 		vals = values.Merge(vals, map[string]any{"global": map[string]any{"products": map[string]any{"dataPlane": *o.dataPlane.v}}})
 	}
@@ -225,6 +227,14 @@ func (o *opts) effectiveValues(defaults values.Inputs) (map[string]any, error) {
 	}
 	if o.extra != nil {
 		vals = values.Merge(vals, copyMap(o.extra))
+	}
+	// Last, so they follow the products however those were chosen: by a
+	// default, a -f file or --products.
+	switch {
+	case installing:
+		vals = values.Merge(vals, values.TokenRefs(vals, values.Installed(vals)))
+	case len(products) > 0:
+		vals = values.Merge(vals, values.TokenRefs(vals, products))
 	}
 	return vals, nil
 }

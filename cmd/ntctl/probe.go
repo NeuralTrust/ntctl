@@ -117,11 +117,11 @@ func checked(addrs []string, ds []manifest.Datastore) string {
 	return strings.Join(what, "; ")
 }
 
-// printUnchecked says what a dry run of an upgrade leaves out: the in-cluster
-// check needs a pod, and a dry run creates nothing. The upgrade itself runs it
+// printUnchecked says what a dry run leaves out: the in-cluster check needs a
+// pod, and a dry run creates nothing. The install or upgrade itself runs it
 // and stops when it fails, so a clean dry run alone does not promise that the
-// upgrade goes through.
-func (e egressFlags) printUnchecked(ctx context.Context, out io.Writer, cs kubernetes.Interface, ns string, objs []manifest.Object) {
+// real run goes through. next says when it is checked.
+func (e egressFlags) printUnchecked(ctx context.Context, out io.Writer, cs kubernetes.Interface, ns string, objs []manifest.Object, next string) {
 	if !e.on {
 		return
 	}
@@ -129,7 +129,7 @@ func (e egressFlags) printUnchecked(ctx context.Context, out io.Writer, cs kuber
 	if what == "" {
 		return
 	}
-	fmt.Fprintf(out, "Not checked, because it takes a short-lived pod in the namespace: %s. The upgrade checks it before it changes the release; to check it now, run `ntctl preflight --for upgrade` with the same values and --support-telemetry flags.\n", what)
+	fmt.Fprintf(out, "Not checked, because it takes a short-lived pod in the namespace: %s. %s\n", what, next)
 }
 
 // secretIndex answers, for the datastore check, which Secrets are in the
