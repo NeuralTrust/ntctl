@@ -97,6 +97,22 @@ func (o *opts) settleSupportTelemetry(ctx context.Context, in *prompt.Prompter, 
 	return p, err
 }
 
+// supportFlag completes --support-telemetry for a command that only renders or
+// checks an install or upgrade whose values are base: the values the real
+// command would write, and the enrolment Secret it would create, by key. Both
+// are nil without the flag, and once settleSupportTelemetry has run they add
+// nothing.
+func (o *opts) supportFlag(base map[string]any) (vals map[string]any, creates map[string][]string) {
+	on := o.support.v
+	if on == nil {
+		return nil, nil
+	}
+	if *on && values.DeploymentMode(base) != "hybrid" && !values.SupportTelemetryEnrolment(base) {
+		creates = map[string][]string{values.SupportTelemetrySecret: {values.EnrolmentKey}}
+	}
+	return values.SupportTelemetryValues(base, *on, strings.ToLower(strings.TrimSpace(o.supportRegion))), creates
+}
+
 // supportTelemetryRegion settles where an external or saas install sends
 // support telemetry. There is no default: metrics sent to the wrong region
 // would leave the customer's chosen jurisdiction.

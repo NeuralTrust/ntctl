@@ -130,3 +130,19 @@ func TestTextKeepsYAMLStructure(t *testing.T) {
 		t.Fatalf("Text changed YAML that holds no secret:\n%s", got)
 	}
 }
+
+// Base64 that spells a sensitive word is not an assignment: masking its last
+// "=" leaves the rest, which a caller masking the whole value then misses.
+func TestTextKeepsBase64Padding(t *testing.T) {
+	const b64 = "c2FtcGxlpwdX0xMjM0NTY3ODkwQg=="
+	for _, s := range []string{b64, `{"data":"` + b64 + `"}`, "'" + b64 + "'", "data: " + b64 + "\nnext: 1"} {
+		if got := Text(s); got != s {
+			t.Errorf("Text(%q) = %q", s, got)
+		}
+	}
+	for _, s := range []string{"password==hunter2", `password="hunter2"`, "DB_PASSWORD=hunter2=="} {
+		if got := Text(s); strings.Contains(got, "hunter2") {
+			t.Errorf("Text(%q) = %q", s, got)
+		}
+	}
+}

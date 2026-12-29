@@ -65,6 +65,15 @@ func messageWord(v string) bool {
 	return messageWords[strings.ToLower(strings.TrimRight(v, `.:)"'\`))]
 }
 
+// padding reports whether an unquoted value is only the end of a base64
+// string: "=" and what closes the string around it. The "key" before it is
+// then base64 text that happens to spell a sensitive word, as in "…pwd…==".
+// Masking the "=" would hide nothing, and would keep a caller that knows the
+// whole value from finding it.
+func padding(v string) bool {
+	return strings.HasPrefix(v, "=") && strings.Trim(v, "=\"'`\\)]") == ""
+}
+
 // SensitiveKey reports whether a key or variable name suggests its value is a
 // secret.
 func SensitiveKey(k string) bool {
@@ -84,7 +93,7 @@ func Text(s string) string {
 	s = pair.ReplaceAllStringFunc(s, func(m string) string {
 		sub := pair.FindStringSubmatch(m)
 		key := strings.Trim(strings.TrimRight(sub[1], ":= \t"), `"'`)
-		if !SensitiveKey(key) || messageWord(sub[2]) {
+		if !SensitiveKey(key) || messageWord(sub[2]) || padding(sub[2]) {
 			return m
 		}
 		return sub[1] + Mask

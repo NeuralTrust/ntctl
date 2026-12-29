@@ -335,6 +335,9 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 		return nil, err
 	}
 	if done, err := f.review(out, res); done || err != nil {
+		if err == nil && f.dryRun {
+			f.egress.printUnchecked(ctx, out, p.cs, o.kube.Namespace, p.objects)
+		}
 		return nil, err
 	}
 	// A failed release renders the same as it was stored, yet it is not

@@ -682,7 +682,9 @@ values file ntctl saves records it under
 ## Egress check
 
 A data plane dials out: its config-sync and DataBridge endpoints, and the
-collector that sends telemetry. ntctl checks that the cluster reaches them
+collector that sends telemetry. With [support telemetry](#support-telemetry)
+on, the watchdog of an external or saas install dials NeuralTrust's DataBridge
+and telemetry endpoints in the region you chose. ntctl checks that the cluster reaches them
 from where the workloads run, not only from your machine. It starts one
 short-lived pod in the namespace, `ntctl-egress-probe-*`, that dials each
 address the release would dial and completes a TLS handshake with it. The pod
@@ -706,6 +708,12 @@ account token. It is deleted when the check ends, whatever the outcome.
 | `tls` | The certificate is refused: a TLS-inspecting proxy whose CA the chart is not given, or a name pointed at the wrong address |
 | `proxy` | The proxy cannot be reached, or refuses the tunnel |
 | `proxy-auth` | The proxy wants credentials, or refuses the ones in its URL |
+
+An address that only support telemetry uses is a warning, not a failure: the
+platform runs without it, and NeuralTrust receives no health metrics until it
+is reachable. A central control plane's own addresses, which its console shows
+in the install commands for hybrid data planes, are not checked: nothing in the
+release dials them.
 
 ### Datastores
 
@@ -752,8 +760,11 @@ and before Helm installs anything. When an address cannot be reached or a
 datastore refuses the login, it stops: nothing is installed, and the
 namespace and Secrets are kept for the next run. `ntctl upgrade` runs it
 after it writes any Secret and before Helm upgrades: a failure leaves the
-release as it was. `ntctl preflight` runs the check when the namespace and
-its pull Secret already exist, and `ntctl doctor` runs it for the installed
+release as it was. `ntctl upgrade --dry-run` creates nothing, so it does not
+run the check: it names what it left out, and `ntctl preflight --for upgrade`
+with the same values and `--support-telemetry` flags checks it before you
+upgrade. `ntctl preflight` runs the check when the namespace and its pull
+Secret already exist, and `ntctl doctor` runs it for the installed
 release. A check that cannot run, such as an image that does not pull, is a
 warning and the command goes on.
 

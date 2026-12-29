@@ -13,6 +13,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/NeuralTrust/ntctl/internal/manifest"
 )
 
 // hookRelease is a release whose one workload uses the Redis at host:port
@@ -156,5 +160,30 @@ func TestProbeReleaseUnset(t *testing.T) {
 	err = runProbe(context.Background(), []string{"--addr=127.0.0.1:1", "--report=yaml"}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "--report") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A dry run creates no pod, so it names what only the upgrade checks.
+func TestPrintUnchecked(t *testing.T) {
+	objs, err := manifest.Parse(hookRelease("cache.example.com", "6379"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := fake.NewClientset()
+	show := func(on bool, objs []manifest.Object) string {
+		var out bytes.Buffer
+		egressFlags{on: on}.printUnchecked(context.Background(), &out, cs, "nt", objs)
+		return out.String()
+	}
+	if got := show(true, objs); !strings.Contains(got, "Not checked") || !strings.Contains(got, "cache.example.com") || !strings.Contains(got, "ntctl preflight --for upgrade") {
+		t.Errorf("output = %q", got)
+	}
+	if got := show(false, objs) + show(true, nil); got != "" {
+		t.Errorf("printed with the check off or nothing to check: %q", got)
+	}
+	for _, a := range cs.Actions() {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" {
+			t.Errorf("a dry run did %s %s", a.GetVerb(), a.GetResource().Resource)
+		}
 	}
 }
