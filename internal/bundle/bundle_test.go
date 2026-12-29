@@ -210,6 +210,26 @@ func TestPEMKeysNeverLeak(t *testing.T) {
 	}
 }
 
+// A base64 value can spell a sensitive word before its padding, so the text
+// redaction reads "…pwd…=" as an assignment and masks only the last character.
+// The value must be masked whole all the same.
+func TestKnownValueThatLooksLikeAnAssignment(t *testing.T) {
+	const value = "c2FtcGxlpwdX0xMjM0NTY3ODkwQg=="
+	cs := fake.NewClientset(
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: ns}, Data: map[string][]byte{"password": []byte(value)}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "echo", Namespace: ns}, Data: map[string]string{"data": value}},
+	)
+	var buf bytes.Buffer
+	if _, err := Write(context.Background(), &buf, Input{Clientset: cs, Namespace: ns, Release: "neuraltrust-platform", Now: time.Unix(0, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range untar(t, &buf) {
+		if strings.Contains(got, value[:20]) {
+			t.Errorf("%s leaks a Secret value:\n%s", name, got)
+		}
+	}
+}
+
 func TestPEMKeyMaterial(t *testing.T) {
 	certPEM, keyPEM := genTLS(t)
 	if got := pemKeyMaterial(certPEM); got != nil {

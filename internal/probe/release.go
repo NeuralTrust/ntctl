@@ -21,11 +21,13 @@ const SecretsDir = "/etc/ntctl/secrets" // #nosec G101 -- a mount path, not a cr
 // the cluster and the datastores it logs in to, with the values their
 // Secret-sourced settings read (Getenv) and the datastores left out.
 type Plan struct {
-	Addrs      []string
-	Datastores []Target
-	Skipped    []string
-	env        map[string]string
-	sources    map[string][2]string
+	Addrs []string
+	// SupportAddrs are the ones in Addrs that only support telemetry uses.
+	SupportAddrs []string
+	Datastores   []Target
+	Skipped      []string
+	env          map[string]string
+	sources      map[string][2]string
 }
 
 // Getenv returns the value a target's Env setting reads.
@@ -48,7 +50,8 @@ func FromRelease(objs []manifest.Object, secretsDir string) (Plan, error) {
 	exists := func(secret string) bool { return len(keys(secret)) > 0 }
 	var spec PodSpec
 	skipped := spec.AddDatastores(manifest.Datastores(objs, keys), exists)
-	p := Plan{Addrs: manifest.Analyse(objs).Egress, Skipped: skipped, env: map[string]string{}, sources: map[string][2]string{}}
+	needs := manifest.Analyse(objs)
+	p := Plan{Addrs: needs.Egress, SupportAddrs: needs.SupportEgress, Skipped: skipped, env: map[string]string{}, sources: map[string][2]string{}}
 	for _, e := range spec.Env {
 		ref := e.ValueFrom
 		if ref == nil || ref.SecretKeyRef == nil {

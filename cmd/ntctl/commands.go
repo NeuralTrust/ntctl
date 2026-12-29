@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"helm.sh/helm/v4/pkg/action"
@@ -78,8 +78,8 @@ func runRender(ctx context.Context, args []string, out io.Writer) error {
 	// The values install would write: in external and saas, the watchdog on
 	// and the enrolment read from neuraltrust-support-telemetry, which the
 	// operator creates.
-	if v := o.support.v; v != nil {
-		vals = values.Merge(vals, values.SupportTelemetryValues(vals, *v, strings.ToLower(strings.TrimSpace(o.supportRegion))))
+	if support, _ := o.supportFlag(vals); support != nil {
+		vals = values.Merge(vals, support)
 	}
 	rendered, err := helm.Render(ctx, ch, vals, helm.RenderOptions{Release: o.release, Namespace: o.kube.Namespace, KubeVersion: kubeVersion})
 	if err != nil {
@@ -350,9 +350,16 @@ func (o *opts) prepare(ctx context.Context, mode preflight.Mode, willCreate map[
 	if err := supportChart(ch, o.support.v); err != nil {
 		return nil, err
 	}
+	upgrading := mode == preflight.ForUpgrade && current != nil
+	base := vals
+	if upgrading {
+		base = reuse(current.Config, vals)
+	}
+	support, supportCreates := o.supportFlag(base)
+	vals = values.Merge(orEmpty(vals), support)
 	renderVals := vals
 	var notes []string
-	if mode == preflight.ForUpgrade && current != nil {
+	if upgrading {
 		renderVals = reuse(current.Config, vals)
 		// From chart 4.0.0 TrustGuard defaults to the hosted firewall, which
 		// needs a FIREWALL_JWT this release never had: it keeps the firewall
@@ -376,6 +383,14 @@ func (o *opts) prepare(ctx context.Context, mode preflight.Mode, willCreate map[
 	}
 	if willCreate == nil && mode == preflight.ForInstall {
 		willCreate = managedSecrets(renderVals)
+	}
+	if len(supportCreates) > 0 {
+		all := maps.Clone(willCreate)
+		if all == nil {
+			all = map[string][]string{}
+		}
+		maps.Copy(all, supportCreates)
+		willCreate = all
 	}
 	// An upgrade is checked against what the cluster renders in a dry run:
 	// templates that look up live objects (the secrets generator's auto

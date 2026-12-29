@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/NeuralTrust/ntctl/internal/gatewayapi"
+	"github.com/NeuralTrust/ntctl/internal/values"
 )
 
 // Object is one rendered document.
@@ -92,8 +93,12 @@ type Needs struct {
 	// endpoints. Cluster-local names are left out.
 	Dials []string
 	// Egress is every address outside the cluster the release dials: Dials,
-	// plus the HTTPS endpoints its OpenTelemetry exporters send to.
+	// the HTTPS endpoints its OpenTelemetry exporters send to, and the
+	// NeuralTrust endpoints the watchdog sends support telemetry to.
 	Egress []string
+	// SupportEgress are the addresses in Egress that only support telemetry
+	// uses: the platform runs without them.
+	SupportEgress []string
 }
 
 // exporterEndpoint matches an `endpoint: https://...` line of a collector
@@ -123,6 +128,37 @@ func exporterAddrs(config string) []string {
 // dialKeys are the environment variables and ConfigMap keys that carry a
 // control-plane address a data plane dials.
 var dialKeys = map[string]bool{"CONFIG_SYNC_GRPC_ENDPOINT": true, "DATABRIDGE_ADDR": true}
+
+// console is the workload that carries the dialKeys without dialing them. In
+// a central control plane they are its own public addresses, which the console
+// prints in the install snippets for hybrid data planes. Their certificates
+// come from the chart's private CA, and before the first install the names do
+// not resolve yet.
+const console = "Deployment/control-plane-app"
+
+// supportAddrs returns the addresses the watchdog sends support telemetry to
+// when config, a ConfigMap value, is its configuration with the forwarder on.
+// The configuration names only the region: the watchdog builds the hosts, and
+// so does this.
+func supportAddrs(config string) []string {
+	if !strings.Contains(config, "supportTelemetry:") {
+		return nil
+	}
+	var c struct {
+		SupportTelemetry struct {
+			Enabled bool   `json:"enabled"`
+			Region  string `json:"region"`
+		} `json:"supportTelemetry"`
+	}
+	if err := yaml.Unmarshal([]byte(config), &c); err != nil || !c.SupportTelemetry.Enabled {
+		return nil
+	}
+	domain := values.RegionDomain(c.SupportTelemetry.Region)
+	if domain == "" {
+		return nil
+	}
+	return []string{"databridge." + domain + ":443", "telemetry." + domain + ":443"}
+}
 
 // external reports whether addr names a host outside the cluster: a dotted
 // DNS name that is neither cluster-local nor an IP address.
@@ -286,6 +322,7 @@ func Analyse(objs []Object) Needs {
 	var groupOrder []string
 	dials := map[string]bool{}
 	egress := map[string]bool{}
+	support := map[string]bool{}
 	dial := func(key string, v any) {
 		if addr, _ := v.(string); dialKeys[key] && external(strings.TrimSpace(addr)) {
 			dials[strings.TrimSpace(addr)] = true
@@ -309,6 +346,9 @@ func Analyse(objs []Object) Needs {
 					if text, ok := v.(string); ok {
 						for _, a := range exporterAddrs(text) {
 							egress[a] = true
+						}
+						for _, a := range supportAddrs(text) {
+							support[a] = true
 						}
 					}
 				}
@@ -366,7 +406,7 @@ func Analyse(objs []Object) Needs {
 			for _, field := range []string{"initContainers", "containers"} {
 				for _, c := range list(pod[field]) {
 					for _, e := range list(dig(c, "env")) {
-						if k, _ := dig(e, "name").(string); k != "" {
+						if k, _ := dig(e, "name").(string); k != "" && by != console {
 							dial(k, dig(e, "value"))
 						}
 						name, _ := dig(e, "valueFrom", "secretKeyRef", "name").(string)
@@ -414,7 +454,15 @@ func Analyse(objs []Object) Needs {
 	for a := range dials {
 		egress[a] = true
 	}
+	for a := range support {
+		if egress[a] {
+			delete(support, a)
+			continue
+		}
+		egress[a] = true
+	}
 	n.Egress = keys(egress)
+	n.SupportEgress = keys(support)
 	n.PullSecrets = keys(pull)
 	n.StorageClasses = keys(storage)
 	n.IngressClasses = keys(ingress)

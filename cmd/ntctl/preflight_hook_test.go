@@ -35,10 +35,6 @@ func TestPreflightHookMatchesPreflight(t *testing.T) {
 	if dir == "" {
 		t.Skip("NTCTL_HOOK_CHART names the neuraltrust-platform chart directory")
 	}
-	ch, err := chart.Load(cli.New(), chart.Source{Path: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
 	set := func(path string, v any) map[string]any {
 		parts := strings.Split(path, ".")
 		m := map[string]any{parts[len(parts)-1]: v}
@@ -61,6 +57,8 @@ func TestPreflightHookMatchesPreflight(t *testing.T) {
 		// nothing: a shape with no endpoint and no datastore to check, so
 		// the hook must plan nothing either.
 		nothing bool
+		// support: the watchdog sends support telemetry to NeuralTrust.
+		support bool
 	}{
 		{name: "hybrid", files: []string{"values-hybrid.yaml.example"}},
 		{name: "hybrid, gateway API", files: []string{"values-hybrid.yaml.example", "values-gateway-api.yaml.example"}},
@@ -86,12 +84,23 @@ func TestPreflightHookMatchesPreflight(t *testing.T) {
 			set("global.imagePullSecrets", []any{"mirror-pull"}),
 			set("global.imageRegistry", "registry.example.com/neuraltrust"),
 		)},
+		{name: "saas, with the addresses its console publishes", files: []string{"values-external.yaml.example"}, extra: set("global.deploymentMode", "saas")},
+		{name: "external, support telemetry", files: []string{"values-external.yaml.example"}, support: true, extra: merge(
+			set("watchdog.enabled", true),
+			set("global.observability.supportTelemetry", map[string]any{"enabled": true, "region": "eu", "enrolment": map[string]any{"existingSecret": "support-enrolment"}}),
+		)},
 		{name: "hybrid, PostgreSQL IAM", files: []string{"values-hybrid.yaml.example"}, extra: merge(
 			set("global.postgresql.authMode", "iam"),
 		)},
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
+			// Loaded for each shape: a render drops the subcharts its values
+			// leave out from the chart it is given, for every later one too.
+			ch, err := chart.Load(cli.New(), chart.Source{Path: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
 			var files []string
 			for _, f := range sh.files {
 				files = append(files, filepath.Join(dir, f))
@@ -124,6 +133,9 @@ func TestPreflightHookMatchesPreflight(t *testing.T) {
 						keys = func(string) []string { return manifest.FamilyVars() }
 					}
 					want := preflightView(vals, objs, keys)
+					if sh.support != (len(want.support) > 0) {
+						t.Errorf("support telemetry endpoints = %v", want.support)
+					}
 					planned += len(want.addrs) + len(want.datastores)
 					t.Logf("%d endpoints, %d datastores, %d not checked", len(want.addrs), len(want.datastores), len(want.skipped))
 					got := hookView(t, job, sc.maximal)
@@ -144,7 +156,7 @@ func TestPreflightHookMatchesPreflight(t *testing.T) {
 
 // view is what a check plans, in a form both sides can be compared in.
 type view struct {
-	addrs, datastores, skipped, pod []string
+	addrs, support, datastores, skipped, pod []string
 }
 
 func preflightView(vals map[string]any, objs []manifest.Object, keys manifest.SecretKeys) view {
@@ -154,7 +166,8 @@ func preflightView(vals map[string]any, objs []manifest.Object, keys manifest.Se
 			release = append(release, o)
 		}
 	}
-	addrs := manifest.Analyse(release).Egress
+	needs := manifest.Analyse(release)
+	addrs := needs.Egress
 	spec := probe.SpecFor(vals, "image", addrs)
 	skipped := spec.AddDatastores(manifest.Datastores(release, keys), func(string) bool { return true })
 	source := func(env string) (string, string) {
@@ -177,7 +190,7 @@ func preflightView(vals map[string]any, objs []manifest.Object, keys manifest.Se
 		}
 		return "?" + path
 	}
-	return view{addrs: sorted(addrs), datastores: targets(spec.Datastores, source, ca), skipped: sorted(skipped), pod: podSettings(spec)}
+	return view{addrs: sorted(addrs), support: sorted(needs.SupportEgress), datastores: targets(spec.Datastores, source, ca), skipped: sorted(skipped), pod: podSettings(spec)}
 }
 
 func hookView(t *testing.T, job manifest.Object, maximal bool) view {
@@ -265,7 +278,7 @@ func hookView(t *testing.T, job manifest.Object, maximal bool) view {
 		}
 		return rel
 	}
-	return view{addrs: sorted(plan.Addrs), datastores: targets(plan.Datastores, plan.Source, ca), skipped: sorted(plan.Skipped), pod: hookPodSettings(pod)}
+	return view{addrs: sorted(plan.Addrs), support: sorted(plan.SupportAddrs), datastores: targets(plan.Datastores, plan.Source, ca), skipped: sorted(plan.Skipped), pod: hookPodSettings(pod)}
 }
 
 // caKey reports whether a Secret key is a CA bundle a workload mounts, which
@@ -388,7 +401,7 @@ func diffViews(want, got view) string {
 	for _, part := range []struct {
 		name      string
 		want, got []string
-	}{{"endpoints", want.addrs, got.addrs}, {"datastores", want.datastores, got.datastores}, {"not checked", want.skipped, got.skipped}, {"pod", want.pod, got.pod}} {
+	}{{"endpoints", want.addrs, got.addrs}, {"support telemetry endpoints", want.support, got.support}, {"datastores", want.datastores, got.datastores}, {"not checked", want.skipped, got.skipped}, {"pod", want.pod, got.pod}} {
 		for _, w := range part.want {
 			if !slices.Contains(part.got, w) {
 				fmt.Fprintf(&b, "  %s, only in ntctl preflight: %s\n", part.name, w)
