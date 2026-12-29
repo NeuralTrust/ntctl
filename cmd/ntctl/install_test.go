@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -87,6 +88,22 @@ func TestAskSkipsWhatFilesSet(t *testing.T) {
 	}
 	if len(a.Values()) != 0 {
 		t.Errorf("answers added values on top of the files: %v", a.Values())
+	}
+}
+
+// An empty key file, as a failed download leaves, is named rather than
+// reported later as a missing pull Secret.
+func TestAskRefusesAnEmptyRegistryKey(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key.json")
+	if err := os.WriteFile(key, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	in := prompt.New(context.Background(), strings.NewReader(""), &out, false)
+	o := opts{domain: "d.example.com"}
+	_, err := ask(context.Background(), in, &out, fake.NewClientset(), &detect.Cluster{Platform: "aws"}, &o, installFlags{registryKey: key}, map[string]any{})
+	if err == nil || !strings.Contains(err.Error(), key+" is empty") {
+		t.Fatalf("err = %v, want one naming the empty file", err)
 	}
 }
 

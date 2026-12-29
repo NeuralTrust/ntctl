@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -667,6 +668,9 @@ func ask(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.
 		a.Images.KeyFile = path
 		if a.Images.RegistryKey, err = os.ReadFile(path); err != nil { // #nosec G304 -- path chosen by the operator
 			return a, fmt.Errorf("reading registry key: %w", err)
+		}
+		if len(bytes.TrimSpace(a.Images.RegistryKey)) == 0 {
+			return a, fmt.Errorf("the registry key file %s is empty; pass the key file NeuralTrust sent you", path)
 		}
 	}
 
