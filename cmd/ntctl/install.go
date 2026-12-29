@@ -19,6 +19,7 @@ import (
 	"github.com/NeuralTrust/ntctl/internal/auth"
 	"github.com/NeuralTrust/ntctl/internal/config"
 	"github.com/NeuralTrust/ntctl/internal/detect"
+	"github.com/NeuralTrust/ntctl/internal/diff"
 	"github.com/NeuralTrust/ntctl/internal/gatewayapi"
 	"github.com/NeuralTrust/ntctl/internal/helm"
 	"github.com/NeuralTrust/ntctl/internal/preflight"
@@ -96,6 +97,10 @@ The token is single-use. Without --products, the install keeps the products
 the token covers. --region (eu or us) or --app-url names the console that
 minted it; the default is eu.
 
+With --dry-run, ntctl asks and checks as usual, shows every Secret and
+resource the install would create, and stops. Nothing changes in the cluster
+or the console, no file is written, and no password or token is asked for.
+
 With --secrets-mode print, ntctl asks and checks as usual but changes nothing:
 it saves the values and prints the kubectl commands that create the Secrets,
 with <…> placeholders for every credential. Run them yourself, then run
@@ -124,7 +129,9 @@ type installFlags struct {
 	// installToken, region and appURL are --install-token and the console
 	// that minted it.
 	installToken, region, appURL string
-	egress                       egressFlags
+	// dryRun is --dry-run: check, show what an install would create, stop.
+	dryRun bool
+	egress egressFlags
 }
 
 func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writer) error {
@@ -139,6 +146,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	fs.BoolVar(&f.replace, "replace-secrets", false, "overwrite Secrets that already exist with different content")
 	fs.StringVar(&f.secretsMode, "secrets-mode", "kubernetes", "kubernetes: create the Secrets; print: print the kubectl commands that create them, install nothing")
 	fs.BoolVar(&f.yes, "yes", false, "ask nothing: take defaults and do not ask for confirmation")
+	fs.BoolVar(&f.dryRun, "dry-run", false, "check the cluster and show what would be installed, then stop; no password or token is asked for")
 	fs.DurationVar(&f.timeout, "timeout", helm.DefaultTimeout, "how long to wait for the install to become ready")
 	fs.BoolVar(&f.stopEarly, "stop-early", true, "stop waiting once a failure that waiting does not fix (an image that cannot be pulled, a missing Secret, a crash loop, a refused config-sync token) has lasted "+watchGiveUp.String()+"; false waits the full --timeout")
 	fs.StringVar(&f.firewall, "firewall", "", "chart 4.x with TrustGuard: in-cluster runs the firewall here (global.firewall.deploy: true); hosted uses the NeuralTrust-hosted firewall with the FIREWALL_JWT in NT_FIREWALL_JWT (default: hosted when NT_FIREWALL_JWT is set or the Secret trustguard-firewall exists, else ask; without a terminal, in-cluster with a warning)")
@@ -168,6 +176,8 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		return fmt.Errorf("--secrets-mode must be kubernetes or print, not %q", f.secretsMode)
 	case f.print() && f.saveValues == "":
 		return errors.New("--secrets-mode print needs --save-values: the second run installs from that file")
+	case f.print() && f.dryRun:
+		return errors.New("--secrets-mode print already changes nothing; leave out --dry-run")
 	case f.print() && f.replace:
 		return errors.New("--secrets-mode print changes no Secret; replace one yourself instead of passing --replace-secrets")
 	case f.firewall != "" && f.firewall != firewallInCluster && f.firewall != firewallHosted:
@@ -268,7 +278,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if fwSecret != nil {
 		create = append(create, fwSecret)
 	}
-	support, err := o.settleSupportTelemetry(ctx, in, out, cs, ch, vals, true, region, f.replace, f.print())
+	support, err := o.settleSupportTelemetry(ctx, in, out, cs, ch, vals, true, region, f.replace, f.placeholders())
 	if err != nil {
 		return err
 	}
@@ -280,8 +290,8 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	}
 	// Tokens come from the environment, else from an install token or the
 	// console when signed in, else from the operator. Printed, they are
-	// placeholders.
-	tokens, need, err := tokenSecrets(ctx, in, out, cs, ns, origin.fromNeuralTrust(), vals, enabledProducts(vals), f.replace, f.print())
+	// placeholders; a dry run looks the console's instances up, no more.
+	tokens, need, err := tokenSecrets(ctx, in, out, cs, ns, origin.fromNeuralTrust() && !f.print(), vals, enabledProducts(vals), f.replace, f.placeholders())
 	if err != nil {
 		return err
 	}
@@ -336,6 +346,9 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		fmt.Fprintf(out, "  %s\n", line)
 	}
 	consoles.describe(out)
+	if f.dryRun {
+		return printDryRun(ctx, out, p, ns, create, need, f)
+	}
 	if !f.yes {
 		if err := in.Confirm("Continue?"); err != nil {
 			return err
@@ -628,7 +641,7 @@ func ask(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.
 			}
 		}
 		if choice == 1 {
-			if a.Images, err = askMirror(in, f.print()); err != nil {
+			if a.Images, err = askMirror(in, f.placeholders()); err != nil {
 				return a, err
 			}
 			break
@@ -673,7 +686,7 @@ func ask(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.
 			}
 		}
 		if !set("global", "email") {
-			if a.Email, err = askEmail(in, f.print()); err != nil {
+			if a.Email, err = askEmail(in, f.placeholders()); err != nil {
 				return a, err
 			}
 		}
@@ -681,8 +694,11 @@ func ask(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.
 	}
 	if !set("global", "postgresql") {
 		question, parse := "Connection string, postgres://user:password@host:5432/database?sslmode=require", setup.ParsePostgres
-		if f.print() {
+		switch {
+		case f.print():
 			question, parse = "Connection string, postgres://user@host:5432/database?sslmode=require (the password goes in the printed command)", setup.ParsePostgresAddress
+		case f.dryRun && os.Getenv("NT_POSTGRES_URL") == "":
+			question, parse = "Connection string, postgres://user@host:5432/database?sslmode=require (a dry run needs no password)", setup.ParsePostgresAddress
 		}
 		if a.Postgres, err = askDatastore(in, out, "PostgreSQL", "NT_POSTGRES_URL", question, parse); err != nil {
 			return a, err
@@ -692,9 +708,11 @@ func ask(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.
 		}
 	}
 	if !set("global", "redis") {
-		if a.Redis, err = askDatastore(in, out, "Redis", "NT_REDIS_URL",
-			"Redis URL, redis://:password@host:6379 (rediss:// for TLS)",
-			setup.ParseRedis); err != nil {
+		question := "Redis URL, redis://:password@host:6379 (rediss:// for TLS)"
+		if f.dryRun {
+			question = "Redis URL, redis://host:6379 (rediss:// for TLS; a dry run needs no password)"
+		}
+		if a.Redis, err = askDatastore(in, out, "Redis", "NT_REDIS_URL", question, setup.ParseRedis); err != nil {
 			return a, err
 		}
 	}
@@ -844,7 +862,7 @@ func askAdmin(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubern
 			fmt.Fprintln(out, "  Enter an email address.")
 		}
 	}
-	if f.print() {
+	if f.print() || (f.dryRun && ad.Password == "") {
 		ad.Password = ""
 		return ad, nil
 	}
@@ -1031,6 +1049,39 @@ func referenced(vals map[string]any, name string) bool {
 }
 
 func (f installFlags) print() bool { return f.secretsMode == "print" }
+
+// placeholders reports whether the run creates no Secret, so no credential is
+// asked for: with --secrets-mode print, and in a dry run.
+func (f installFlags) placeholders() bool { return f.print() || f.dryRun }
+
+// printDryRun is the end of an install with --dry-run: it lists what the
+// install would create and what only the install itself checks. Nothing is
+// created, in the cluster or in the console.
+func printDryRun(ctx context.Context, out io.Writer, p *prepared, ns string, create []*corev1.Secret, need map[api.Product][]secrets.Spec, f installFlags) error {
+	var names []string
+	for name := range plannedKeys(create, need) {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if len(names) > 0 {
+		fmt.Fprintln(out, "\nSecrets ntctl creates before the chart:")
+	}
+	for _, name := range names {
+		note := ""
+		if there, err := exists(ctx, p.cs, ns, name, false); err != nil {
+			return err
+		} else if there {
+			note = "  (already in the namespace)"
+		}
+		fmt.Fprintf(out, "  %s%s\n", name, note)
+	}
+	fmt.Fprintln(out, "\nThe chart:")
+	diff.Compare(nil, p.objects).Print(out, false)
+	fmt.Fprintln(out)
+	f.egress.printUnchecked(ctx, out, p.cs, ns, p.objects, "The install checks it after it creates the Secrets and before the chart, and installs nothing when it fails.")
+	fmt.Fprintln(out, "Dry run: nothing was changed. Run the same command without --dry-run to install.")
+	return nil
+}
 
 // printSecrets is the end of an install with --secrets-mode print: it saves
 // the values and prints the commands that create the Secrets still missing,

@@ -273,6 +273,31 @@ func TestE2EInstallPrintsTheSecrets(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
+
+	// A dry run checks the same install, writes no file and needs no
+	// password.
+	unsaved := filepath.Join(dir, "unsaved.yaml")
+	t.Setenv("NT_POSTGRES_URL", "postgres://nt:CANARY-pg@db.example.com:5432/platform")
+	out = ntctl(t, 0, "install", "--dry-run", "--yes", "--ignore-capacity", "--namespace", ns,
+		"--domain", "print.example.com", "--products", "trustgate,trustguard", "--registry-key", key, "--save-values", unsaved)
+	for _, want := range []string{"Secrets ntctl creates before the chart:", "  gcr-secret\n", "  " + values.TrustGateConfigSync + "\n",
+		"print.example.com\" in", "Not checked, because it takes a short-lived pod", "Dry run: nothing was changed."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the dry run's output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "CANARY") {
+		t.Errorf("the dry run shows a credential:\n%s", out)
+	}
+	out = ntctl(t, 1, "install", "--dry-run", "--yes", "--namespace", ns, "--domain", "print.example.com",
+		"--products", "trustgate", "--registry-key", key, "--trustgate-instance", "missing")
+	if !strings.Contains(out, `no private TrustGate "missing"`) {
+		t.Errorf("the dry run accepts an instance the console does not have:\n%s", out)
+	}
+	if _, err := os.Stat(unsaved); !os.IsNotExist(err) {
+		t.Errorf("the dry run saved the values (err %v)", err)
+	}
+
 	noCanary(t, saved)
 	b, err := os.ReadFile(saved)
 	if err != nil {
@@ -282,10 +307,10 @@ func TestE2EInstallPrintsTheSecrets(t *testing.T) {
 		t.Errorf("the saved values do not point at the printed Secrets:\n%s", b)
 	}
 	if _, err := cs.CoreV1().Namespaces().Get(context.Background(), ns, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Errorf("print mode created the namespace (err %v)", err)
+		t.Errorf("print mode or the dry run created the namespace (err %v)", err)
 	}
 	if n := len(srv.Issued()); n != 0 {
-		t.Errorf("print mode asked the console for %d install configs", n)
+		t.Errorf("print mode or the dry run asked the console for %d install configs", n)
 	}
 }
 
@@ -390,7 +415,11 @@ func TestE2EInstallWithAnInstallToken(t *testing.T) {
 		t.Fatalf("a refused token left the namespace: %v", err)
 	}
 
-	// Unconfirmed, the token is not spent.
+	// A dry run does not spend it, nor does an unconfirmed run.
+	out = ntctl(t, 0, append(cmd, "--dry-run")...)
+	if !strings.Contains(out, "from the install token, redeemed at "+srv.URL+" once you confirm") || srv.Redeems() != 1 {
+		t.Fatalf("a dry run redeemed %d times:\n%s", srv.Redeems(), out)
+	}
 	out = ntctl(t, 1, cmd...)
 	if !strings.Contains(out, "from the install token, redeemed at "+srv.URL+" once you confirm") || srv.Redeems() != 1 {
 		t.Fatalf("an unconfirmed run redeemed %d times:\n%s", srv.Redeems(), out)

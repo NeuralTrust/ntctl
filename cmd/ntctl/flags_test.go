@@ -245,3 +245,30 @@ func TestFileValuesAreCopied(t *testing.T) {
 		t.Errorf("the -f values became %v after a flag was layered on them", got)
 	}
 }
+
+// A -f file that chooses the products gets the token references of those
+// products, as --products does: the chart refuses a hybrid install without
+// them. Secrets the file names itself are kept.
+func TestInstallRefsFollowProductsInFiles(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	body := "global:\n  products: {trustgate: true, trustguard: false}\nagentgateway:\n  configSync:\n    existingSecret: {name: mine}\n"
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, products := range []string{"", "trustgate"} {
+		o := opts{valueFiles: stringList{file}, products: products, domain: "nt.example.com"}
+		vals, err := o.effectiveValues(installDefaults("kubernetes"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := values.Get(vals, "agentgateway", "configSync", "existingSecret", "name"); got != "mine" {
+			t.Errorf("--products %q: config-sync Secret = %v, want the file's", products, got)
+		}
+		if got := values.Get(vals, "agentgateway", "dataagent", "enrolment", "existingSecret", "name"); got != values.TrustGateEnrolment {
+			t.Errorf("--products %q: enrolment Secret = %v", products, got)
+		}
+		if got := values.Get(vals, "trustguard", "configSync"); got != nil {
+			t.Errorf("--products %q: TrustGuard is off but has %v", products, got)
+		}
+	}
+}

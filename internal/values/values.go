@@ -80,32 +80,64 @@ func Generate(in Inputs) map[string]any {
 	if in.OperationalTelemetry != nil {
 		global["observability"] = map[string]any{"operationalTelemetry": *in.OperationalTelemetry}
 	}
-	out := map[string]any{}
-	if len(in.Products) > 0 {
-		enabled := map[string]any{}
-		for _, p := range Products {
-			enabled[p] = contains(in.Products, p)
-		}
-		global["products"] = enabled
-		hybrid := in.Mode == "" || in.Mode == "hybrid"
-		if hybrid && contains(in.Products, "trustgate") {
-			out["agentgateway"] = tokenRefs(TrustGateConfigSync, TrustGateEnrolment)
-		}
-		if hybrid && contains(in.Products, "trustguard") {
-			out["trustguard"] = tokenRefs(TrustGuardConfigSync, TrustGuardEnrolment)
-		}
-	}
+	out := SetProducts(in.Products)
 	if len(global) > 0 {
-		out["global"] = global
+		out = Merge(out, map[string]any{"global": global})
+	}
+	return Merge(out, TokenRefs(out, in.Products))
+}
+
+// SetProducts turns on the products named and the others off, and nothing
+// else; it is empty for no products.
+func SetProducts(products []string) map[string]any {
+	if len(products) == 0 {
+		return map[string]any{}
+	}
+	enabled := map[string]any{}
+	for _, p := range Products {
+		enabled[p] = contains(products, p)
+	}
+	return map[string]any{"global": map[string]any{"products": enabled}}
+}
+
+// TokenRefs returns the references that make each of products read its tokens
+// from the Secrets ntctl creates. It leaves out what vals already settle: a
+// Secret of their own, a token written inline, or config sync turned off. It
+// is empty outside hybrid, the only mode that dials with tokens.
+func TokenRefs(vals map[string]any, products []string) map[string]any {
+	out := map[string]any{}
+	if DeploymentMode(vals) != "hybrid" {
+		return out
+	}
+	for _, p := range products {
+		var root, configSync, enrolment string
+		switch p {
+		case "trustgate":
+			root, configSync, enrolment = "agentgateway", TrustGateConfigSync, TrustGateEnrolment
+		case "trustguard":
+			root, configSync, enrolment = "trustguard", TrustGuardConfigSync, TrustGuardEnrolment
+		default:
+			continue
+		}
+		refs := map[string]any{}
+		on, set := Get(vals, root, "configSync", "enabled").(bool)
+		if (on || !set) && !hasToken(vals, root, "configSync") {
+			refs["configSync"] = secretRef(configSync)
+		}
+		if !hasToken(vals, root, "dataagent", "enrolment") {
+			refs["dataagent"] = map[string]any{"enrolment": secretRef(enrolment)}
+		}
+		if len(refs) > 0 {
+			out[root] = refs
+		}
 	}
 	return out
 }
 
-func tokenRefs(configSync, enrolment string) map[string]any {
-	return map[string]any{
-		"configSync": secretRef(configSync),
-		"dataagent":  map[string]any{"enrolment": secretRef(enrolment)},
-	}
+// hasToken reports whether the block at path names a Secret or holds a token.
+func hasToken(vals map[string]any, path ...string) bool {
+	block, _ := Get(vals, path...).(map[string]any)
+	return named(block, "existingSecret", "name") || named(block, "token")
 }
 
 func secretRef(name string) map[string]any {
@@ -130,31 +162,7 @@ func ProductDelta(current map[string]any, add, remove []string) map[string]any {
 		products[p] = false
 	}
 	out["global"] = map[string]any{"products": products}
-	if DeploymentMode(current) != "hybrid" {
-		return out
-	}
-	for _, p := range add {
-		var root, configSync, enrolment string
-		switch p {
-		case "trustgate":
-			root, configSync, enrolment = "agentgateway", TrustGateConfigSync, TrustGateEnrolment
-		case "trustguard":
-			root, configSync, enrolment = "trustguard", TrustGuardConfigSync, TrustGuardEnrolment
-		default:
-			continue
-		}
-		refs := map[string]any{}
-		if !named(current, root, "configSync", "existingSecret", "name") {
-			refs["configSync"] = secretRef(configSync)
-		}
-		if !named(current, root, "dataagent", "enrolment", "existingSecret", "name") {
-			refs["dataagent"] = map[string]any{"enrolment": secretRef(enrolment)}
-		}
-		if len(refs) > 0 {
-			out[root] = refs
-		}
-	}
-	return out
+	return Merge(out, TokenRefs(current, add))
 }
 
 func named(vals map[string]any, path ...string) bool {
