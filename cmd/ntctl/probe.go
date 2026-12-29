@@ -49,7 +49,8 @@ func (e egressFlags) egressCheck(ctx context.Context, out io.Writer, cs kubernet
 	if !e.on {
 		return nil, nil
 	}
-	addrs := manifest.Analyse(objs).Egress
+	needs := manifest.Analyse(objs)
+	addrs := needs.Egress
 	sec := secretLookup(ctx, cs, ns)
 	ds := manifest.Datastores(objs, sec.keys)
 	if len(addrs) == 0 && len(ds) == 0 {
@@ -74,16 +75,7 @@ func (e egressFlags) egressCheck(ctx context.Context, out io.Writer, cs kubernet
 	var rs []probe.Result
 	var runErr error
 	if len(spec.Addrs) > 0 || len(spec.Datastores) > 0 {
-		var what []string
-		if len(spec.Addrs) > 0 {
-			what = append(what, "egress to "+strings.Join(spec.Addrs, ", "))
-		}
-		for _, d := range ds {
-			if !slices.Contains(what, d.Name()) {
-				what = append(what, d.Name())
-			}
-		}
-		fmt.Fprintf(out, "Checking from inside the cluster: %s…\n", strings.Join(what, "; "))
+		fmt.Fprintf(out, "Checking from inside the cluster: %s…\n", checked(spec.Addrs, ds))
 		rs, runErr = probe.Run(ctx, cs, ns, spec, egressProbeTimeout)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -99,7 +91,7 @@ func (e egressFlags) egressCheck(ctx context.Context, out io.Writer, cs kubernet
 	}
 	var results []preflight.Result
 	if len(spec.Addrs) > 0 {
-		results = append(results, preflight.Egress(endpoints, runErr))
+		results = append(results, preflight.Egress(endpoints, needs.SupportEgress, runErr))
 	}
 	if len(spec.Datastores) > 0 || len(skipped) > 0 {
 		err := runErr
@@ -109,6 +101,35 @@ func (e egressFlags) egressCheck(ctx context.Context, out io.Writer, cs kubernet
 		results = append(results, preflight.Datastores(stores, skipped, err))
 	}
 	return results, nil
+}
+
+// checked names what egressCheck checks: the endpoints and each datastore once.
+func checked(addrs []string, ds []manifest.Datastore) string {
+	var what []string
+	if len(addrs) > 0 {
+		what = append(what, "egress to "+strings.Join(addrs, ", "))
+	}
+	for _, d := range ds {
+		if !slices.Contains(what, d.Name()) {
+			what = append(what, d.Name())
+		}
+	}
+	return strings.Join(what, "; ")
+}
+
+// printUnchecked says what a dry run of an upgrade leaves out: the in-cluster
+// check needs a pod, and a dry run creates nothing. The upgrade itself runs it
+// and stops when it fails, so a clean dry run alone does not promise that the
+// upgrade goes through.
+func (e egressFlags) printUnchecked(ctx context.Context, out io.Writer, cs kubernetes.Interface, ns string, objs []manifest.Object) {
+	if !e.on {
+		return
+	}
+	what := checked(manifest.Analyse(objs).Egress, manifest.Datastores(objs, secretLookup(ctx, cs, ns).keys))
+	if what == "" {
+		return
+	}
+	fmt.Fprintf(out, "Not checked, because it takes a short-lived pod in the namespace: %s. The upgrade checks it before it changes the release; to check it now, run `ntctl preflight --for upgrade` with the same values and --support-telemetry flags.\n", what)
 }
 
 // secretIndex answers, for the datastore check, which Secrets are in the
@@ -218,7 +239,7 @@ func runProbe(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 	o := probe.Options{CAFile: caFile, Timeout: timeout}
-	var skipped []string
+	var skipped, support []string
 	if release != "" {
 		text, err := readRelease(release)
 		if err != nil {
@@ -235,6 +256,7 @@ func runProbe(ctx context.Context, args []string, out io.Writer) error {
 		addrs = append(addrs, plan.Addrs...)
 		ts = append(ts, plan.Datastores...)
 		skipped = plan.Skipped
+		support = plan.SupportAddrs
 		o.Getenv = plan.Getenv
 	}
 	if len(addrs) == 0 && len(ts) == 0 && release == "" {
@@ -258,7 +280,7 @@ func runProbe(ctx context.Context, args []string, out io.Writer) error {
 	if report == "json" {
 		return probe.Encode(out, rs)
 	}
-	return printProbe(out, rs, len(addrs) > 0, len(ts) > 0 || len(skipped) > 0, skipped)
+	return printProbe(out, rs, support, len(addrs) > 0, len(ts) > 0 || len(skipped) > 0, skipped)
 }
 
 // readRelease reads --release: a file, or env:<VAR> for the variable the
@@ -277,7 +299,7 @@ func readRelease(src string) (string, error) {
 
 // printProbe prints the probe's results as `ntctl preflight` prints them, and
 // returns errPreflight when one failed.
-func printProbe(out io.Writer, rs []probe.Result, egress, datastores bool, skipped []string) error {
+func printProbe(out io.Writer, rs []probe.Result, support []string, egress, datastores bool, skipped []string) error {
 	var endpoints, stores []probe.Result
 	for _, r := range rs {
 		if r.Kind == "" {
@@ -288,7 +310,7 @@ func printProbe(out io.Writer, rs []probe.Result, egress, datastores bool, skipp
 	}
 	var results []preflight.Result
 	if egress {
-		results = append(results, preflight.Egress(endpoints, nil))
+		results = append(results, preflight.Egress(endpoints, support, nil))
 	}
 	if datastores {
 		results = append(results, preflight.Datastores(stores, skipped, nil))

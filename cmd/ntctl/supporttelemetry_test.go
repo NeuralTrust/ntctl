@@ -203,3 +203,41 @@ func TestManagedSecretsIncludeTheSupportTelemetrySecret(t *testing.T) {
 		t.Error("an operator's own enrolment Secret should leave ntctl's out")
 	}
 }
+
+// preflight and render only see the flag: they complete it with the values an
+// install or upgrade settles, and expect the Secret it would create.
+func TestSupportFlag(t *testing.T) {
+	secret := map[string][]string{values.SupportTelemetrySecret: {values.EnrolmentKey}}
+	settled := modeValues("saas", map[string]any{"enabled": true, "region": "eu", "enrolment": map[string]any{"existingSecret": values.SupportTelemetrySecret}})
+	settled["watchdog"] = map[string]any{"enabled": true}
+	cases := []struct {
+		name     string
+		on       *bool
+		base     map[string]any
+		watchdog any
+		region   any
+		creates  map[string][]string
+	}{
+		{"no flag", nil, modeValues("saas", nil), nil, nil, nil},
+		{"on for a saas release", ptr(true), modeValues("saas", nil), true, "eu", secret},
+		{"already settled", ptr(true), settled, nil, "eu", nil},
+		{"on for a hybrid release", ptr(true), modeValues("hybrid", nil), nil, nil, nil},
+		{"off", ptr(false), modeValues("saas", nil), nil, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var o opts
+			o.support.v, o.supportRegion = c.on, " EU "
+			vals, creates := o.supportFlag(c.base)
+			if got := values.Get(vals, "watchdog", "enabled"); got != c.watchdog {
+				t.Errorf("watchdog.enabled = %v, want %v", got, c.watchdog)
+			}
+			if got := values.Get(vals, "global", "observability", "supportTelemetry", "region"); got != c.region {
+				t.Errorf("region = %v, want %v", got, c.region)
+			}
+			if !reflect.DeepEqual(creates, c.creates) {
+				t.Errorf("creates = %v, want %v", creates, c.creates)
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -324,6 +325,68 @@ data:
 	egress := Analyse(objs).Egress
 	if strings.Join(egress, " ") != "agentgateway-configsync.cp.example.com:443 databridge.cp.example.com:443 otel.example.org:4318 telemetry.cp.example.com:443" {
 		t.Fatalf("egress = %v", egress)
+	}
+}
+
+// In a central control plane the console carries the addresses hybrid data
+// planes dial, to print them in their install snippets. It dials neither.
+func TestAnalyseConsoleDoesNotDial(t *testing.T) {
+	const workload = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: %s
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        env:
+        - name: CONFIG_SYNC_GRPC_ENDPOINT
+          value: agentgateway-configsync.cp.example.com:443
+        - name: DATABRIDGE_ADDR
+          value: databridge.cp.example.com:443
+`
+	for name, want := range map[string]int{"control-plane-app": 0, "agentgateway-proxy": 2} {
+		objs, err := Parse(fmt.Sprintf(workload, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := Analyse(objs); len(n.Dials) != want || len(n.Egress) != want {
+			t.Errorf("%s: dials = %v, egress = %v, want %d of each", name, n.Dials, n.Egress, want)
+		}
+	}
+}
+
+func TestAnalyseSupportTelemetry(t *testing.T) {
+	watchdog := func(config string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: watchdog\ndata:\n  config.yaml: |\n    runner:\n      interval: 30s\n    supportTelemetry:\n      " + strings.ReplaceAll(config, "\n", "\n      ") + "\n"
+	}
+	const agent = "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent\ndata:\n  DATABRIDGE_ADDR: databridge.neuraltrust.ai:443\n"
+	cases := []struct{ name, render, egress, support string }{
+		{"eu", watchdog("enabled: true\nregion: \"eu\""),
+			"databridge.neuraltrust.ai:443 telemetry.neuraltrust.ai:443", "databridge.neuraltrust.ai:443 telemetry.neuraltrust.ai:443"},
+		{"us", watchdog("enabled: true\nregion: us"),
+			"databridge.us.neuraltrust.ai:443 telemetry.us.neuraltrust.ai:443", "databridge.us.neuraltrust.ai:443 telemetry.us.neuraltrust.ai:443"},
+		{"off", watchdog("enabled: false\nregion: eu"), "", ""},
+		{"unknown region", watchdog("enabled: true\nregion: moon"), "", ""},
+		{"not YAML", watchdog("enabled: [true"), "", ""},
+		{"an address the platform dials too is not optional", watchdog("enabled: true\nregion: eu") + agent,
+			"databridge.neuraltrust.ai:443 telemetry.neuraltrust.ai:443", "telemetry.neuraltrust.ai:443"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			objs, err := Parse(c.render)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := Analyse(objs)
+			if got := strings.Join(n.Egress, " "); got != c.egress {
+				t.Errorf("egress = %q, want %q", got, c.egress)
+			}
+			if got := strings.Join(n.SupportEgress, " "); got != c.support {
+				t.Errorf("support egress = %q, want %q", got, c.support)
+			}
+		})
 	}
 }
 

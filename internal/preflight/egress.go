@@ -3,6 +3,7 @@ package preflight
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/NeuralTrust/ntctl/internal/probe"
@@ -25,7 +26,9 @@ var stepOrder = []string{probe.StepProxyAuth, probe.StepProxy, probe.StepDNS, pr
 // Egress turns the in-cluster probe's outcome into a check result. A probe
 // that could not run is a warning: it says nothing about the network. An
 // endpoint the pod cannot reach fails, with the fix for the step it stopped at.
-func Egress(rs []probe.Result, err error) Result {
+// One of support, the endpoints only support telemetry uses, is a warning: the
+// platform runs without it.
+func Egress(rs []probe.Result, support []string, err error) Result {
 	r := Result{Code: EgressCode, Check: "egress"}
 	if err != nil {
 		r.Severity = Warn
@@ -35,6 +38,7 @@ func Egress(rs []probe.Result, err error) Result {
 	}
 	var ok []string
 	failed := map[string]bool{}
+	r.Severity = OK
 	for _, p := range rs {
 		if p.OK() {
 			ok = append(ok, p.Addr)
@@ -45,15 +49,24 @@ func Egress(rs []probe.Result, err error) Result {
 		if p.Proxy != "" && !strings.Contains(p.Error, p.Proxy) {
 			line += " (through " + p.Proxy + ")"
 		}
+		if slices.Contains(support, p.Addr) {
+			line += " (support telemetry only)"
+			if r.Severity == OK {
+				r.Severity = Warn
+			}
+		} else {
+			r.Severity = Fail
+		}
 		r.Detail = append(r.Detail, line)
 	}
 	if len(failed) == 0 {
-		r.Severity = OK
 		r.Message = "pods reach what the release dials outside the cluster: " + strings.Join(ok, ", ")
 		return r
 	}
-	r.Severity = Fail
 	r.Message = fmt.Sprintf("pods cannot reach %d of the %s the release dials outside the cluster", len(r.Detail), plural(len(rs), "endpoint"))
+	if r.Severity == Warn {
+		r.Message += "; only support telemetry uses them, and NeuralTrust receives none until they are reachable"
+	}
 	var fixes []string
 	for _, s := range stepOrder {
 		if failed[s] {

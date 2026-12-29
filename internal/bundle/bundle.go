@@ -171,8 +171,8 @@ func Write(ctx context.Context, w io.Writer, in Input) (*Summary, error) {
 	bw.yaml("secrets.yaml", secretList)
 
 	if rel := in.Current; rel != nil {
-		bw.yaml("release/values.yaml", redact.Value(clone(rel.Config)))
-		bw.add("release/manifest.yaml", []byte(manifest(rel.Manifest)))
+		bw.yaml("release/values.yaml", bw.value(clone(rel.Config)))
+		bw.add("release/manifest.yaml", []byte(bw.manifest(rel.Manifest)))
 		var hist []map[string]any
 		for _, h := range in.History {
 			hist = append(hist, map[string]any{
@@ -207,14 +207,42 @@ func (b *writer) fail(what string, err error) {
 	b.summary.Errors = append(b.summary.Errors, fmt.Sprintf("%s: %v", what, err))
 }
 
-// add writes one file. Whatever produced it, the file then goes through the
-// text redaction and has every known Secret value masked.
+// add writes one file. Whatever produced it, the file first has every known
+// Secret value masked and then goes through the text redaction. In the other
+// order, a text rule that matches part of a value changes it, and the rest is
+// no longer recognised as the value.
 func (b *writer) add(name string, data []byte) {
-	data = []byte(redact.Text(string(data)))
+	b.write(name, []byte(redact.Text(string(b.mask(data)))))
+}
+
+// mask replaces every known Secret value in data.
+func (b *writer) mask(data []byte) []byte {
 	for _, v := range b.known {
 		data = bytes.ReplaceAll(data, v, []byte(redact.Mask))
 	}
-	b.write(name, data)
+	return data
+}
+
+// value removes secrets from a decoded document, in place, in the same order
+// as add: the known values first, then what redact.Value recognises.
+func (b *writer) value(v any) any {
+	return redact.Value(b.maskValue(v))
+}
+
+func (b *writer) maskValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			t[k] = b.maskValue(child)
+		}
+	case []any:
+		for i := range t {
+			t[i] = b.maskValue(t[i])
+		}
+	case string:
+		return string(b.mask([]byte(t)))
+	}
+	return v
 }
 
 // write writes one file as given, with no redaction. Only for text ntctl
@@ -285,7 +313,7 @@ func (b *writer) resources(ctx context.Context, cs kubernetes.Interface, ns stri
 				tidy(m)
 			}
 		}
-		b.yaml("resources/"+k.file+".yaml", redact.Value(items))
+		b.yaml("resources/"+k.file+".yaml", b.value(items))
 	}
 }
 
@@ -326,9 +354,9 @@ func (b *writer) gatewayResources(ctx context.Context, dyn dynamic.Interface, ns
 			gateways = append(gateways, gw.Object)
 		}
 	}
-	b.yaml("resources/httproutes.yaml", redact.Value(items))
+	b.yaml("resources/httproutes.yaml", b.value(items))
 	if len(gateways) > 0 {
-		b.yaml("resources/gateways.yaml", redact.Value(gateways))
+		b.yaml("resources/gateways.yaml", b.value(gateways))
 	}
 }
 
@@ -409,7 +437,7 @@ func (b *writer) log(ctx context.Context, cs kubernetes.Interface, ns, pod, cont
 	sc := bufio.NewScanner(rc)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	for sc.Scan() {
-		out.WriteString(redact.Text(sc.Text()))
+		out.Write(sc.Bytes()) // redacted by add
 		out.WriteByte('\n')
 	}
 	if err := sc.Err(); err != nil {
@@ -420,7 +448,7 @@ func (b *writer) log(ctx context.Context, cs kubernetes.Interface, ns, pod, cont
 
 // manifest returns the release manifest with every Secret reduced to its key
 // names and the rest redacted.
-func manifest(m string) string {
+func (b *writer) manifest(m string) string {
 	var docs []string
 	for _, doc := range strings.Split(m, "\n---") {
 		doc = strings.TrimSpace(strings.TrimPrefix(doc, "---"))
@@ -441,7 +469,7 @@ func manifest(m string) string {
 				}
 			}
 		}
-		out, err := yaml.Marshal(redact.Value(obj))
+		out, err := yaml.Marshal(b.value(obj))
 		if err != nil {
 			continue
 		}
