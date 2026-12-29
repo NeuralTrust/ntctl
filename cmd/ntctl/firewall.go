@@ -56,6 +56,9 @@ func firewallChoice(ctx context.Context, in *prompt.Prompter, warn io.Writer, cs
 			return values.InClusterFirewall(), nil, nil
 		}
 	}
+	if f.dryRun {
+		return values.HostedFirewall(), firewallSecret(ns, "<"+values.FirewallJWTKey+">"), nil
+	}
 	jwt, err := in.Secret("FIREWALL_JWT (shown by the console when it created the TrustGuard, or sent by NeuralTrust)")
 	if err != nil {
 		return nil, nil, fmt.Errorf("the hosted firewall needs this install's FIREWALL_JWT: set NT_FIREWALL_JWT, or pass --firewall %s: %w", firewallInCluster, err)

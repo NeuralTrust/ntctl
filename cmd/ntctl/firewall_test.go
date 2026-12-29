@@ -124,6 +124,16 @@ func TestFirewallChoiceHostedWithoutJWT(t *testing.T) {
 	}
 }
 
+// A dry run settles on the hosted firewall without asking for its JWT.
+func TestFirewallChoiceDryRun(t *testing.T) {
+	t.Setenv("NT_FIREWALL_JWT", "")
+	in := prompt.New(context.Background(), strings.NewReader(""), &bytes.Buffer{}, false)
+	got, secret, err := firewallChoice(context.Background(), in, &bytes.Buffer{}, fake.NewClientset(), "nt", installFlags{firewall: firewallHosted, dryRun: true}, "4.0.1", guardVals)
+	if err != nil || !reflect.DeepEqual(got, values.HostedFirewall()) || secret == nil || secret.Name != values.FirewallJWTSecret {
+		t.Fatalf("vals = %v, secret = %v, err = %v", got, secret, err)
+	}
+}
+
 func TestDescribeFirewall(t *testing.T) {
 	t.Parallel()
 	with := func(extra map[string]any) map[string]any {

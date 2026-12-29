@@ -11,9 +11,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/NeuralTrust/ntctl/internal/api"
 	"github.com/NeuralTrust/ntctl/internal/detect"
 	"github.com/NeuralTrust/ntctl/internal/gatewayapi"
+	"github.com/NeuralTrust/ntctl/internal/manifest"
 	"github.com/NeuralTrust/ntctl/internal/prompt"
+	"github.com/NeuralTrust/ntctl/internal/secrets"
 	"github.com/NeuralTrust/ntctl/internal/setup"
 	"github.com/NeuralTrust/ntctl/internal/values"
 )
@@ -541,6 +544,53 @@ func TestDedicatedIsReadNotChanged(t *testing.T) {
 	for _, mode := range []string{"", "hybrid", "external", "saas"} {
 		if err := notDedicated("r", "ns", map[string]any{"global": map[string]any{"deploymentMode": mode}}); err != nil {
 			t.Errorf("mode %q refused: %v", mode, err)
+		}
+	}
+}
+
+// A dry run needs the first admin's address, not the password.
+func TestAskAdminDryRun(t *testing.T) {
+	t.Setenv(setup.AdminEmailKey, "admin@example.com")
+	t.Setenv(setup.AdminPassKey, "")
+	in := prompt.New(context.Background(), strings.NewReader(""), &bytes.Buffer{}, false)
+	ad, err := askAdmin(context.Background(), in, &bytes.Buffer{}, fake.NewClientset(), "nt", installFlags{dryRun: true})
+	if err != nil || ad.Email != "admin@example.com" || ad.Password != "" {
+		t.Fatalf("admin = %+v, err = %v", ad, err)
+	}
+	t.Setenv(setup.AdminPassKey, "short")
+	if _, err := askAdmin(context.Background(), in, &bytes.Buffer{}, fake.NewClientset(), "nt", installFlags{dryRun: true}); err == nil {
+		t.Error("a dry run accepts a password the install refuses")
+	}
+}
+
+// A dry run lists the Secrets and the chart's resources and only reads.
+func TestPrintDryRun(t *testing.T) {
+	objs, err := manifest.Parse(hookRelease("cache.example.com", "6379"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "there", Namespace: "nt"}})
+	create := []*corev1.Secret{
+		{ObjectMeta: metav1.ObjectMeta{Name: "there"}, Data: map[string][]byte{"k": []byte("CANARY")}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "new"}, Data: map[string][]byte{"k": []byte("CANARY")}},
+	}
+	need := map[api.Product][]secrets.Spec{api.TrustGate: {{Name: "token", Key: "k"}}}
+	var out bytes.Buffer
+	f := installFlags{dryRun: true, egress: egressFlags{on: true}}
+	if err := printDryRun(context.Background(), &out, &prepared{cs: cs, objects: objs}, "nt", create, need, f); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"  new\n", "  there  (already in the namespace)\n", "  token\n", " added", "cache.example.com", "Dry run: nothing was changed"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "CANARY") {
+		t.Errorf("the output holds a credential:\n%s", out.String())
+	}
+	for _, a := range cs.Actions() {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" {
+			t.Errorf("a dry run did %s %s", a.GetVerb(), a.GetResource().Resource)
 		}
 	}
 }

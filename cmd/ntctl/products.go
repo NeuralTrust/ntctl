@@ -86,8 +86,9 @@ func (c productChange) print(out io.Writer) {
 // environment variable, else from NeuralTrust when fromNeuralTrust, through
 // the signed-in console or an install token (returned in need, and fetched
 // only once the operator confirms), else from the operator.
-// With placeholders nothing is asked and each Secret has an empty value, for a
-// printed command or a dry run.
+// With placeholders no token is asked for and each Secret built here has an
+// empty value, for a printed command or a dry run. A dry run still returns
+// need, so that it settles the console instances as the real run does.
 func tokenSecrets(ctx context.Context, in *prompt.Prompter, out io.Writer, cs kubernetes.Interface, ns string, fromNeuralTrust bool, vals map[string]any, products []string, replace, placeholders bool) ([]*corev1.Secret, map[api.Product][]secrets.Spec, error) {
 	var create []*corev1.Secret
 	need := map[api.Product][]secrets.Spec{}
@@ -107,13 +108,13 @@ func tokenSecrets(ctx context.Context, in *prompt.Prompter, out io.Writer, cs ku
 			fmt.Fprintf(out, "  Keeping the existing token Secret %s; --replace-secrets takes new tokens instead.\n", spec.Name)
 			continue
 		}
-		if placeholders {
-			create = append(create, secrets.Token(ns, spec, ""))
-			continue
-		}
 		v := strings.TrimSpace(os.Getenv(spec.Env))
 		if v == "" && fromNeuralTrust {
 			need[api.Product(spec.Product)] = append(need[api.Product(spec.Product)], spec)
+			continue
+		}
+		if placeholders {
+			create = append(create, secrets.Token(ns, spec, ""))
 			continue
 		}
 		if v == "" {

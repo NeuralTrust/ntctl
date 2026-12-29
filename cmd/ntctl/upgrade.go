@@ -336,7 +336,12 @@ func (o *opts) applyChange(ctx context.Context, in *prompt.Prompter, out io.Writ
 	}
 	if done, err := f.review(out, res); done || err != nil {
 		if err == nil && f.dryRun {
-			f.egress.printUnchecked(ctx, out, p.cs, o.kube.Namespace, p.objects)
+			c.consoles.describe(out)
+			next := "The upgrade checks it before it changes the release; to check it now, run `ntctl preflight --for upgrade` with the same values and --support-telemetry flags."
+			if o.addingOnly {
+				next = "The install checks it before it changes the release."
+			}
+			f.egress.printUnchecked(ctx, out, p.cs, o.kube.Namespace, p.objects, next)
 		}
 		return nil, err
 	}

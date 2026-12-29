@@ -18,8 +18,8 @@ func TestGenerateMatchesValuesRequired(t *testing.T) {
 			"platform": "kubernetes",
 			"products": map[string]any{"trustgate": true, "trustguard": true, "dataPlane": true},
 		},
-		"agentgateway": tokenRefs("agentgateway-config-sync", "dataagent-enrolment-trustgate"),
-		"trustguard":   tokenRefs("trustguard-config-sync", "dataagent-enrolment-trustguard"),
+		"agentgateway": testRefs("agentgateway-config-sync", "dataagent-enrolment-trustgate"),
+		"trustguard":   testRefs("trustguard-config-sync", "dataagent-enrolment-trustguard"),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Generate =\n%v\nwant\n%v", got, want)
@@ -115,7 +115,7 @@ func TestProductDeltaChangesOnlyTheNamedProducts(t *testing.T) {
 	got := ProductDelta(map[string]any{}, []string{"trustguard"}, []string{"dataPlane"})
 	want := map[string]any{
 		"global":     map[string]any{"products": map[string]any{"trustguard": true, "dataPlane": false}},
-		"trustguard": tokenRefs(TrustGuardConfigSync, TrustGuardEnrolment),
+		"trustguard": testRefs(TrustGuardConfigSync, TrustGuardEnrolment),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ProductDelta =\n%v\nwant\n%v", got, want)
@@ -267,5 +267,45 @@ func TestDataPlaneOptIn(t *testing.T) {
 	}
 	if contains(DefaultProducts, "dataPlane") {
 		t.Errorf("DefaultProducts = %v; dataPlane is opt-in", DefaultProducts)
+	}
+}
+
+// testRefs is what TokenRefs writes for one product.
+func testRefs(configSync, enrolment string) map[string]any {
+	return map[string]any{
+		"configSync": secretRef(configSync),
+		"dataagent":  map[string]any{"enrolment": secretRef(enrolment)},
+	}
+}
+
+func TestTokenRefsKeepWhatTheValuesSettle(t *testing.T) {
+	both := []string{"trustgate", "trustguard", "dataPlane"}
+	ref := func(name string) map[string]any {
+		return map[string]any{"existingSecret": map[string]any{"name": name}}
+	}
+	gate := func(v map[string]any) map[string]any { return map[string]any{"agentgateway": v} }
+	for name, c := range map[string]struct {
+		vals     map[string]any
+		products []string
+		want     map[string]any
+	}{
+		"nothing set": {nil, both, map[string]any{
+			"agentgateway": testRefs(TrustGateConfigSync, TrustGateEnrolment),
+			"trustguard":   testRefs(TrustGuardConfigSync, TrustGuardEnrolment),
+		}},
+		"data plane only": {nil, []string{"dataPlane"}, map[string]any{}},
+		"own config-sync Secret": {gate(map[string]any{"configSync": ref("mine")}), []string{"trustgate"},
+			gate(map[string]any{"dataagent": map[string]any{"enrolment": ref(TrustGateEnrolment)}})},
+		"inline tokens": {gate(map[string]any{
+			"configSync": map[string]any{"token": "t"},
+			"dataagent":  map[string]any{"enrolment": map[string]any{"token": "t"}},
+		}), []string{"trustgate"}, map[string]any{}},
+		"config sync off": {gate(map[string]any{"configSync": map[string]any{"enabled": false}}), []string{"trustgate"},
+			gate(map[string]any{"dataagent": map[string]any{"enrolment": ref(TrustGateEnrolment)}})},
+		"external": {map[string]any{"global": map[string]any{"deploymentMode": "external"}}, both, map[string]any{}},
+	} {
+		if got := TokenRefs(c.vals, c.products); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: TokenRefs =\n%v\nwant\n%v", name, got, c.want)
+		}
 	}
 }
