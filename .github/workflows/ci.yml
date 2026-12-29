@@ -35,8 +35,8 @@ jobs:
     name: goreleaser check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: actions/checkout@v5
+      - uses: goreleaser/goreleaser-action@v7
         with:
           version: '~> v2'
           args: check
