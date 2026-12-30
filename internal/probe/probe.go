@@ -27,7 +27,17 @@ import (
 	"golang.org/x/net/http/httpproxy"
 )
 
-// Steps a check stops at. OK means the TLS handshake completed.
+// Schemes of an address that is a mail server. A workload dials it directly,
+// never through the HTTP proxy. SMTPS is TLS from the first byte; SMTP starts
+// in plain text, and TLS, when the server offers it, comes later in the
+// session (STARTTLS), which the check does not go into.
+const (
+	SMTP  = "smtp://"
+	SMTPS = "smtps://"
+)
+
+// Steps a check stops at. OK means the TLS handshake completed, or the
+// connection for an SMTP address.
 const (
 	StepOK        = "ok"
 	StepDNS       = "dns"
@@ -139,9 +149,13 @@ func (o Options) withDefaults() (Options, error) {
 
 // check reaches addr (host:port) the way a workload would: through the proxy
 // when the environment names one for it, else directly, then completes a TLS
-// handshake that verifies the certificate for the host.
+// handshake that verifies the certificate for the host. A mail server
+// (smtp://host:port, smtps://host:port) is dialed without the proxy, and
+// without TLS for smtp.
 func check(ctx context.Context, addr string, o Options) Result {
 	r := Result{Addr: addr}
+	addr, plain := strings.CutPrefix(addr, SMTP)
+	addr, mail := strings.CutPrefix(addr, SMTPS)
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		r.Step, r.Error = StepDNS, err.Error()
@@ -149,10 +163,12 @@ func check(ctx context.Context, addr string, o Options) Result {
 	}
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
-	proxy, err := o.Proxy(&url.URL{Scheme: "https", Host: addr})
-	if err != nil {
-		r.Step, r.Error = StepProxy, err.Error()
-		return r
+	var proxy *url.URL
+	if !plain && !mail {
+		if proxy, err = o.Proxy(&url.URL{Scheme: "https", Host: addr}); err != nil {
+			r.Step, r.Error = StepProxy, err.Error()
+			return r
+		}
 	}
 	var conn net.Conn
 	if proxy != nil {
@@ -174,6 +190,10 @@ func check(ctx context.Context, addr string, o Options) Result {
 		}
 	}
 	defer func() { _ = conn.Close() }()
+	if plain {
+		r.Step = StepOK
+		return r
+	}
 	cfg := o.TLSConfig.Clone()
 	cfg.ServerName = host
 	tc := tls.Client(conn, cfg)
