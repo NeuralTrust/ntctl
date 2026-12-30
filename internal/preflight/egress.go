@@ -38,7 +38,7 @@ func Egress(rs []probe.Result, support, email []string, err error) Result {
 	}
 	var ok []string
 	failed := map[string]bool{}
-	supportFailed, emailFailed, smtpFailed, smtpsRefused := false, false, false, false
+	supportFailed, emailFailed, smtpFailed, notTLS := false, false, false, false
 	r.Severity = OK
 	for _, p := range rs {
 		if p.OK() {
@@ -59,7 +59,7 @@ func Egress(rs []probe.Result, support, email []string, err error) Result {
 			emailFailed = true
 			smtps := strings.HasPrefix(p.Addr, probe.SMTPS)
 			smtpFailed = smtps || strings.HasPrefix(p.Addr, probe.SMTP)
-			smtpsRefused = smtps && p.Step == probe.StepTLS
+			notTLS = smtps && p.Step == probe.StepTLS && strings.Contains(p.Error, probe.NotTLS)
 		default:
 			r.Severity = Fail
 		}
@@ -89,8 +89,8 @@ func Egress(rs []probe.Result, support, email []string, err error) Result {
 			fixes = append(fixes, egressFix[s])
 		}
 	}
-	if smtpsRefused {
-		fixes = append(fixes, "A mail server that refuses TLS from the start usually wants STARTTLS (port 587): set global.email.smtp.secure to false for it, or use its TLS port (465).")
+	if notTLS {
+		fixes = append(fixes, "A mail server that does not answer in TLS usually wants STARTTLS (port 587): set global.email.smtp.secure to false for it, or use its TLS port (465).")
 	}
 	if smtpFailed {
 		fixes = append(fixes, "Mail to an SMTP server does not go through global.proxy: the pods need a direct connection to it.")

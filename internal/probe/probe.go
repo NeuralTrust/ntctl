@@ -36,6 +36,10 @@ const (
 	SMTPS = "smtps://"
 )
 
+// NotTLS is part of the error of a TLS step whose server answered something
+// other than TLS, as crypto/tls words it: not a certificate that is refused.
+const NotTLS = "does not look like a TLS handshake"
+
 // Steps a check stops at. OK means the TLS handshake completed, or the
 // connection for an SMTP address.
 const (

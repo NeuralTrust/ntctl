@@ -115,8 +115,12 @@ func TestMailServer(t *testing.T) {
 		{"refused", SMTP + closedAddr(t), StepTCP},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if r := one(t, c.addr, o); r.Step != c.step || r.Addr != c.addr || r.Proxy != "" {
+			r := one(t, c.addr, o)
+			if r.Step != c.step || r.Addr != c.addr || r.Proxy != "" {
 				t.Errorf("got %+v, want step %s", r, c.step)
+			}
+			if r.Step == StepTLS && !strings.Contains(r.Error, NotTLS) {
+				t.Errorf("error = %q, want one that says the server does not speak TLS", r.Error)
 			}
 		})
 	}
