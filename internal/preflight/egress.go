@@ -26,9 +26,9 @@ var stepOrder = []string{probe.StepProxyAuth, probe.StepProxy, probe.StepDNS, pr
 // Egress turns the in-cluster probe's outcome into a check result. A probe
 // that could not run is a warning: it says nothing about the network. An
 // endpoint the pod cannot reach fails, with the fix for the step it stopped at.
-// One of support, the endpoints only support telemetry uses, is a warning: the
-// platform runs without it.
-func Egress(rs []probe.Result, support []string, err error) Result {
+// One of support or email, the endpoints only support telemetry or the
+// console's email uses, is a warning: the platform runs without them.
+func Egress(rs []probe.Result, support, email []string, err error) Result {
 	r := Result{Code: EgressCode, Check: "egress"}
 	if err != nil {
 		r.Severity = Warn
@@ -38,25 +38,35 @@ func Egress(rs []probe.Result, support []string, err error) Result {
 	}
 	var ok []string
 	failed := map[string]bool{}
+	supportFailed, emailFailed, smtpFailed, notTLS := false, false, false, false
 	r.Severity = OK
 	for _, p := range rs {
 		if p.OK() {
 			ok = append(ok, p.Addr)
 			continue
 		}
-		failed[p.Step] = true
 		line := fmt.Sprintf("%s: %s: %s", p.Addr, p.Step, p.Error)
 		if p.Proxy != "" && !strings.Contains(p.Error, p.Proxy) {
 			line += " (through " + p.Proxy + ")"
 		}
-		if slices.Contains(support, p.Addr) {
+		switch {
+		case slices.Contains(support, p.Addr):
 			line += " (support telemetry only)"
-			if r.Severity == OK {
-				r.Severity = Warn
-			}
-		} else {
+			supportFailed = true
+		case slices.Contains(email, p.Addr):
+			line += " (email only)"
+			emailFailed = true
+			smtps := strings.HasPrefix(p.Addr, probe.SMTPS)
+			smtpFailed = smtps || strings.HasPrefix(p.Addr, probe.SMTP)
+			notTLS = smtps && p.Step == probe.StepTLS && strings.Contains(p.Error, probe.NotTLS)
+		default:
 			r.Severity = Fail
 		}
+		if r.Severity == OK {
+			r.Severity = Warn
+		}
+		// The fix for a refused certificate does not help there.
+		failed[p.Step] = failed[p.Step] || !slices.Contains(email, p.Addr) || !notTLS
 		r.Detail = append(r.Detail, line)
 	}
 	if len(failed) == 0 {
@@ -65,13 +75,26 @@ func Egress(rs []probe.Result, support []string, err error) Result {
 	}
 	r.Message = fmt.Sprintf("pods cannot reach %d of the %s the release dials outside the cluster", len(r.Detail), plural(len(rs), "endpoint"))
 	if r.Severity == Warn {
-		r.Message += "; only support telemetry uses them, and NeuralTrust receives none until they are reachable"
+		switch {
+		case supportFailed && emailFailed:
+			r.Message += "; only support telemetry and email use them: NeuralTrust receives no telemetry, and the console sends no email, until they are reachable"
+		case emailFailed:
+			r.Message += "; only email uses it, and the console sends none until it is reachable"
+		default:
+			r.Message += "; only support telemetry uses them, and NeuralTrust receives none until they are reachable"
+		}
 	}
 	var fixes []string
 	for _, s := range stepOrder {
 		if failed[s] {
 			fixes = append(fixes, egressFix[s])
 		}
+	}
+	if notTLS {
+		fixes = append(fixes, "A mail server that does not answer in TLS usually wants STARTTLS (port 587): set global.email.smtp.secure to false for it, or use its TLS port (465).")
+	}
+	if smtpFailed {
+		fixes = append(fixes, "Mail to an SMTP server does not go through global.proxy: the pods need a direct connection to it.")
 	}
 	r.Fix = strings.Join(fixes, " ")
 	return r

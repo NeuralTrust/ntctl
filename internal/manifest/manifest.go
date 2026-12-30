@@ -99,6 +99,9 @@ type Needs struct {
 	// SupportEgress are the addresses in Egress that only support telemetry
 	// uses: the platform runs without them.
 	SupportEgress []string
+	// Email is how the console sends mail, nil when the release has no
+	// console. Its address is not in Egress.
+	Email *Email
 }
 
 // exporterEndpoint matches an `endpoint: https://...` line of a collector
@@ -301,6 +304,15 @@ func gpus(c any) int64 {
 
 var workloadKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true, "Job": true, "CronJob": true}
 
+// EmailEgress is the address only email uses, as a list; empty when there
+// is none, or when the release dials it for something else too.
+func (n Needs) EmailEgress() []string {
+	if n.Email == nil || n.Email.Addr == "" || slices.Contains(n.Egress, n.Email.Addr) {
+		return nil
+	}
+	return []string{n.Email.Addr}
+}
+
 // Analyse walks the objects and collects their needs.
 func Analyse(objs []Object) Needs {
 	created := map[string]bool{}
@@ -312,7 +324,7 @@ func Analyse(objs []Object) Needs {
 			created[name] = true
 		}
 	}
-	var n Needs
+	n := Needs{Email: email(objs, created)}
 	secrets := map[string]SecretRef{}
 	pull := map[string]bool{}
 	storage := map[string]bool{}

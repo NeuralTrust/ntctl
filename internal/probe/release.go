@@ -44,7 +44,8 @@ func (p Plan) Source(name string) (secret, key string) {
 // secretsDir instead of the cluster. The chart's preflight hook mounts each
 // key the workloads read, optionally, so a Secret with no file is one that is
 // not in the namespace yet, and a missing key reads as unset, as it does for
-// the workloads.
+// the workloads. The hook does not pass the console's email settings, so email
+// is not checked here.
 func FromRelease(objs []manifest.Object, secretsDir string) (Plan, error) {
 	keys := func(secret string) []string { return mountedKeys(secretsDir, secret) }
 	exists := func(secret string) bool { return len(keys(secret)) > 0 }

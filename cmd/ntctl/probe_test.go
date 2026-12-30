@@ -178,6 +178,14 @@ func TestPrintUnchecked(t *testing.T) {
 	if got := show(true, objs); !strings.Contains(got, "Not checked") || !strings.Contains(got, "cache.example.com") || !strings.Contains(got, "ntctl preflight --for upgrade") {
 		t.Errorf("output = %q", got)
 	}
+	mail, err := manifest.Parse(`{apiVersion: apps/v1, kind: Deployment, metadata: {name: control-plane-app}, spec: {template: {spec: {containers: [{name: app, env: [
+  {name: AUTH_EMAIL_PROVIDER, value: resend}, {name: RESEND_API_KEY, value: x}]}]}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := show(true, mail); !strings.Contains(got, "egress to api.resend.com:443") {
+		t.Errorf("the email provider is not named: %q", got)
+	}
 	if got := show(false, objs) + show(true, nil); got != "" {
 		t.Errorf("printed with the check off or nothing to check: %q", got)
 	}
