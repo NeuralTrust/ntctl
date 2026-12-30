@@ -45,7 +45,6 @@ func Egress(rs []probe.Result, support, email []string, err error) Result {
 			ok = append(ok, p.Addr)
 			continue
 		}
-		failed[p.Step] = true
 		line := fmt.Sprintf("%s: %s: %s", p.Addr, p.Step, p.Error)
 		if p.Proxy != "" && !strings.Contains(p.Error, p.Proxy) {
 			line += " (through " + p.Proxy + ")"
@@ -66,6 +65,8 @@ func Egress(rs []probe.Result, support, email []string, err error) Result {
 		if r.Severity == OK {
 			r.Severity = Warn
 		}
+		// The fix for a refused certificate does not help there.
+		failed[p.Step] = failed[p.Step] || !slices.Contains(email, p.Addr) || !notTLS
 		r.Detail = append(r.Detail, line)
 	}
 	if len(failed) == 0 {

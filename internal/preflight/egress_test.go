@@ -73,7 +73,7 @@ func TestEgressEmail(t *testing.T) {
 		fix, otherFix []string
 	}{
 		{"resend", "api.resend.com:443", []probe.Result{mail("api.resend.com:443", probe.StepTCP)}, Warn, "only email uses it", nil, []string{starttls, direct}},
-		{"STARTTLS server dialed with TLS", "smtps://m.example.com:587", []probe.Result{{Addr: "smtps://m.example.com:587", Step: probe.StepTLS, Error: "tls: first record " + probe.NotTLS}}, Warn, "only email uses it", []string{starttls, direct}, nil},
+		{"STARTTLS server dialed with TLS", "smtps://m.example.com:587", []probe.Result{{Addr: "smtps://m.example.com:587", Step: probe.StepTLS, Error: "tls: first record " + probe.NotTLS}}, Warn, "only email uses it", []string{starttls, direct}, []string{"CA bundle"}},
 		{"SMTP server with a private CA", "smtps://m.example.com:465", []probe.Result{mail("smtps://m.example.com:465", probe.StepTLS)}, Warn, "only email uses it", []string{"CA bundle", direct}, []string{starttls}},
 		{"SMTP blocked", "smtp://m.example.com:587", []probe.Result{mail("smtp://m.example.com:587", probe.StepTCP)}, Warn, "only email uses it", []string{direct}, []string{starttls}},
 		{"support telemetry too", "api.resend.com:443", []probe.Result{telemetry, mail("api.resend.com:443", probe.StepTCP)}, Warn, "only support telemetry and email use them", nil, nil},
