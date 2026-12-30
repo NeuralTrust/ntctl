@@ -106,6 +106,11 @@ func Run(ctx context.Context, in Input) ([]Result, error) {
 		return nil, err
 	}
 	rs = append(rs, secretResults...)
+	if r, ok, err := email(ctx, in); err != nil {
+		return nil, err
+	} else if ok {
+		rs = append(rs, r)
+	}
 	rs = append(rs, capacity(in))
 	if r, ok := gpu(in); ok {
 		rs = append(rs, r)

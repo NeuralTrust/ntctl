@@ -87,6 +87,45 @@ func TestTCPRefused(t *testing.T) {
 	}
 }
 
+// A mail server is dialed directly even when there is a proxy: over TLS for
+// smtps, up to the connection for smtp, whose TLS comes later in the session.
+func TestMailServer(t *testing.T) {
+	addr, roots := target(t)
+	plain, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = plain.Close() })
+	go func() {
+		for {
+			c, err := plain.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("220 mail.example.com ESMTP\r\n"))
+			_ = c.Close()
+		}
+	}()
+	o := opts(roots)
+	o.Proxy = via(&url.URL{Scheme: "http", Host: closedAddr(t)})
+	for _, c := range []struct{ name, addr, step string }{
+		{"TLS", SMTPS + addr, StepOK},
+		{"TLS to a STARTTLS server", SMTPS + plain.Addr().String(), StepTLS},
+		{"plain", SMTP + plain.Addr().String(), StepOK},
+		{"refused", SMTP + closedAddr(t), StepTCP},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := one(t, c.addr, o)
+			if r.Step != c.step || r.Addr != c.addr || r.Proxy != "" {
+				t.Errorf("got %+v, want step %s", r, c.step)
+			}
+			if r.Step == StepTLS && !strings.Contains(r.Error, NotTLS) {
+				t.Errorf("error = %q, want one that says the server does not speak TLS", r.Error)
+			}
+		})
+	}
+}
+
 func TestBadAddress(t *testing.T) {
 	if r := one(t, "no-port", opts(nil)); r.Step != StepDNS {
 		t.Fatalf("got %+v", r)

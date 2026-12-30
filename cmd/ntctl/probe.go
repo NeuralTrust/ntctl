@@ -50,7 +50,7 @@ func (e egressFlags) egressCheck(ctx context.Context, out io.Writer, cs kubernet
 		return nil, nil
 	}
 	needs := manifest.Analyse(objs)
-	addrs := needs.Egress
+	addrs := slices.Concat(needs.Egress, needs.EmailEgress())
 	sec := secretLookup(ctx, cs, ns)
 	ds := manifest.Datastores(objs, sec.keys)
 	if len(addrs) == 0 && len(ds) == 0 {
@@ -91,7 +91,7 @@ func (e egressFlags) egressCheck(ctx context.Context, out io.Writer, cs kubernet
 	}
 	var results []preflight.Result
 	if len(spec.Addrs) > 0 {
-		results = append(results, preflight.Egress(endpoints, needs.SupportEgress, runErr))
+		results = append(results, preflight.Egress(endpoints, needs.SupportEgress, needs.EmailEgress(), runErr))
 	}
 	if len(spec.Datastores) > 0 || len(skipped) > 0 {
 		err := runErr
@@ -125,7 +125,8 @@ func (e egressFlags) printUnchecked(ctx context.Context, out io.Writer, cs kuber
 	if !e.on {
 		return
 	}
-	what := checked(manifest.Analyse(objs).Egress, manifest.Datastores(objs, secretLookup(ctx, cs, ns).keys))
+	needs := manifest.Analyse(objs)
+	what := checked(slices.Concat(needs.Egress, needs.EmailEgress()), manifest.Datastores(objs, secretLookup(ctx, cs, ns).keys))
 	if what == "" {
 		return
 	}
@@ -219,7 +220,7 @@ func runProbe(ctx context.Context, args []string, out io.Writer) error {
 	var timeout time.Duration
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(out)
-	fs.Var(&addrs, "addr", "host:port to reach (repeatable)")
+	fs.Var(&addrs, "addr", "host:port to reach over TLS, or a mail server as smtp://host:port or smtps://host:port (repeatable)")
 	fs.StringVar(&datastores, "datastores", "", "JSON list of the datastores to log in to; passwords are read from the environment")
 	fs.StringVar(&release, "release", "", "the release's rendered workloads and the ConfigMaps and Secrets they read, as a file or env:<VAR>; plans the checks from them")
 	fs.StringVar(&secretsDir, "secrets-dir", probe.SecretsDir, "with --release: where the Secret keys the workloads read are mounted, as <dir>/<secret>/<key>")
@@ -310,7 +311,7 @@ func printProbe(out io.Writer, rs []probe.Result, support []string, egress, data
 	}
 	var results []preflight.Result
 	if egress {
-		results = append(results, preflight.Egress(endpoints, support, nil))
+		results = append(results, preflight.Egress(endpoints, support, nil, nil))
 	}
 	if datastores {
 		results = append(results, preflight.Datastores(stores, skipped, nil))

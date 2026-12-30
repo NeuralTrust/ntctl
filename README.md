@@ -71,7 +71,11 @@ Then `ntctl install`:
 
 1. Checks the cluster against what this install needs: storage, ingress (or,
    with HTTPRoutes, that the Gateway exists and admits the namespace),
-   capacity, and every Secret it reads.
+   capacity, and every Secret it reads. When the values name a Secret for the
+   console's email credential (`global.email.existingSecret.name`) and it, or
+   its key, is missing, it warns and prints the command that creates it: the
+   platform runs without email, but the console sends no sign-in links or
+   invitations.
 
    Capacity counts only the nodes each workload can run on: a GPU pool or a
    tainted system pool does not count for general workloads, and GPU workers
@@ -702,6 +706,13 @@ uses the release's settings:
   `global.affinity`;
 - the image registry and pull Secrets the chart uses.
 
+When the console sends email, the pod also dials its provider:
+`api.resend.com:443`, the Amazon SES endpoint of `global.email.ses.region`, or
+the server in `global.email.smtp`. A mail server is dialed directly, as the
+console does, not through `global.proxy`. With `global.email.smtp.secure:
+false` only the connection is checked, not the STARTTLS that may follow. A mail
+server in the cluster, or given by its IP address, is not checked.
+
 The pod runs as non-root with a read-only root filesystem and no service
 account token. It is deleted when the check ends, whatever the outcome.
 
@@ -717,7 +728,8 @@ account token. It is deleted when the check ends, whatever the outcome.
 
 An address that only support telemetry uses is a warning, not a failure: the
 platform runs without it, and NeuralTrust receives no health metrics until it
-is reachable. A central control plane's own addresses, which its console shows
+is reachable. An address only email uses is a warning too: the console sends no
+email until it is reachable. A central control plane's own addresses, which its console shows
 in the install commands for hybrid data planes, are not checked: nothing in the
 release dials them.
 
