@@ -83,7 +83,12 @@ Then `ntctl install`:
    running there request. Above 85% of the free capacity it warns, because a
    rolling upgrade needs room for an extra pod; above 100% it stops. A cluster
    with Cluster Autoscaler or Karpenter only gets a warning, since it adds
-   nodes when pods are pending.
+   nodes when pods are pending. When Cluster Autoscaler reports every node pool
+   at its maximum size, the warning says so, because no node will come.
+
+   Room in total is not enough: each pod needs one node with room for its CPU
+   and memory together. ntctl places every replica on the nodes, largest first,
+   and warns when one is left without a node.
 
    An upgrade also counts the extra pods its rolling updates start before the
    old ones stop. When the release fits once upgraded but not while it rolls,
