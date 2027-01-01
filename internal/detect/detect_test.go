@@ -2,6 +2,7 @@ package detect
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -186,5 +187,37 @@ func TestInspectDetectsAutoscaler(t *testing.T) {
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "cluster-autoscaler-status"}})
 	if c, _ := Inspect(context.Background(), cs, nil); !c.Autoscaling {
 		t.Fatal("cluster-autoscaler-status should mark the cluster as autoscaling")
+	}
+}
+
+func TestInspectAutoscalerAtMax(t *testing.T) {
+	status := func(groups string) string {
+		return "autoscalerStatus: Running\nclusterWide:\n  health:\n    status: Healthy\n" + groups
+	}
+	group := func(name string, target, maxSize int) string {
+		return fmt.Sprintf("- name: %s\n  health:\n    status: Healthy\n    cloudProviderTarget: %d\n    minSize: 1\n    maxSize: %d\n", name, target, maxSize)
+	}
+	for name, tc := range map[string]struct {
+		status string
+		want   bool
+	}{
+		"every group at its maximum": {status("nodeGroups:\n" + group("a", 3, 3) + group("b", 2, 2)), true},
+		"one group can still grow":   {status("nodeGroups:\n" + group("a", 3, 3) + group("b", 1, 2)), false},
+		"no group reported":          {status(""), false},
+		"not YAML":                   {"Cluster-autoscaler status at 2023-01-01:\nCluster-wide:\n  Health: Healthy (maxSize=3)", false},
+		"empty":                      {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs := fake.NewSimpleClientset(node("n1", "", "4", "16Gi"), &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "cluster-autoscaler-status"},
+				Data:       map[string]string{"status": tc.status}})
+			c, err := Inspect(context.Background(), cs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.Autoscaling || c.AutoscalerAtMax != tc.want {
+				t.Errorf("Autoscaling %v, AutoscalerAtMax %v; want true, %v", c.Autoscaling, c.AutoscalerAtMax, tc.want)
+			}
+		})
 	}
 }
