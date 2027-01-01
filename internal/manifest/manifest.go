@@ -200,6 +200,8 @@ type PodGroup struct {
 // Pod is the requests of one pod of a workload.
 type Pod struct {
 	Workload string
+	// Replicas is how many of this pod the workload runs.
+	Replicas int64
 	CPUMilli int64
 	Memory   int64
 	// GPU is the pod's nvidia.com/gpu: GPUs, or GPU slots when the device
@@ -446,7 +448,7 @@ func Analyse(objs []Object) Needs {
 				g.CPUMilli += replicas * podCPU
 				g.Memory += replicas * podMem
 				g.GPU += replicas * podGPU
-				g.Pods = append(g.Pods, Pod{Workload: by, CPUMilli: podCPU, Memory: podMem, GPU: podGPU, Surge: surge(o, replicas)})
+				g.Pods = append(g.Pods, Pod{Workload: by, Replicas: replicas, CPUMilli: podCPU, Memory: podMem, GPU: podGPU, Surge: surge(o, replicas)})
 			}
 		}
 	}
