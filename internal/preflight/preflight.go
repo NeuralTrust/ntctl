@@ -556,6 +556,52 @@ func unfit(pods []manifest.Pod, nodes []detect.Usage) (manifest.Pod, bool) {
 	return worst, found
 }
 
+// unpacked places every pod, all replicas included, on the first node with
+// room for it, largest first, and returns the first pod left without a node.
+// First-fit can miss a placement that exists, so it goes by memory and then by
+// CPU, and reports a pod only when both orders leave one out.
+func unpacked(pods []manifest.Pod, nodes []detect.Usage) (manifest.Pod, bool) {
+	var left manifest.Pod
+	for _, size := range []func(manifest.Pod) int64{
+		func(p manifest.Pod) int64 { return p.CPUMilli },
+		func(p manifest.Pod) int64 { return p.Memory },
+	} {
+		pod, ok := firstFit(pods, nodes, size)
+		if !ok {
+			return manifest.Pod{}, false
+		}
+		left = pod
+	}
+	return left, true
+}
+
+func firstFit(pods []manifest.Pod, nodes []detect.Usage, size func(manifest.Pod) int64) (manifest.Pod, bool) {
+	pods, free := slices.Clone(pods), slices.Clone(nodes)
+	sort.SliceStable(pods, func(i, j int) bool { return size(pods[i]) > size(pods[j]) })
+	for _, pod := range pods {
+		for range pod.Replicas {
+			i := slices.IndexFunc(free, func(n detect.Usage) bool {
+				return pod.CPUMilli <= n.CPUMilli && pod.Memory <= n.Memory
+			})
+			if i < 0 {
+				return pod, true
+			}
+			free[i].CPUMilli -= pod.CPUMilli
+			free[i].Memory -= pod.Memory
+		}
+	}
+	return manifest.Pod{}, false
+}
+
+// scaleUp is what to expect of the cluster autoscaler for pods that do not
+// fit: expected, unless it has no node left to add.
+func scaleUp(c *detect.Cluster, expected string) string {
+	if c.AutoscalerAtMax {
+		return "node pool at max: every node pool the cluster autoscaler manages is at its maximum size, so it cannot add a node and pods that do not fit stay Pending"
+	}
+	return expected
+}
+
 // nodeShapes lists the distinct node sizes, largest first, at most three.
 func nodeShapes(nodes []detect.Usage) string {
 	sorted := slices.Clone(nodes)
@@ -673,6 +719,8 @@ func capacity(in Input) Result {
 	// peak is the tightest pool while the upgrade rolls: its requests plus the
 	// surge pods, which hold their room until the old pods they replace stop.
 	peak, peakBinding := 0.0, ""
+	// split is set when a pool has enough room in total, but not node by node.
+	split := ""
 	for _, key := range order {
 		p := pools[key]
 		cpu, mem := ratio(p.need.CPUMilli, p.room.CPUMilli), ratio(p.need.Memory, p.room.Memory)
@@ -713,6 +761,9 @@ func capacity(in Input) Result {
 			worst = 1.01
 			binding = fmt.Sprintf("a pod of %s (%.1f vCPU, %.1f GiB) fits no node's free room (free: %s)",
 				pod.Workload, cores(pod.CPUMilli), gib(pod.Memory), nodeShapes(p.free))
+		} else if pod, ok := unpacked(p.pods, p.free); ok && split == "" {
+			split = fmt.Sprintf("a pod of %s (%.1f vCPU, %.1f GiB) has no node left once the larger pods are placed (free before the release: %s)",
+				pod.Workload, cores(pod.CPUMilli), gib(pod.Memory), nodeShapes(p.free))
 		}
 	}
 
@@ -726,7 +777,7 @@ func capacity(in Input) Result {
 	}
 	switch {
 	case worst > 1 && (in.Cluster.Autoscaling || in.IgnoreCapacity):
-		why := "the cluster autoscaler should add nodes for the pods that do not fit"
+		why := scaleUp(in.Cluster, "the cluster autoscaler should add nodes for the pods that do not fit")
 		if !in.Cluster.Autoscaling {
 			why = "--ignore-capacity was given; pods that do not fit stay Pending"
 		}
@@ -737,6 +788,16 @@ func capacity(in Input) Result {
 		r.Severity = Fail
 		r.Message = "not enough room: " + binding + note
 		r.Fix = "Add nodes to that pool, or disable products you do not use with --products. Pods that do not fit stay Pending. On a test cluster, --ignore-capacity installs anyway."
+	case split != "":
+		// A warning, not a failure: first-fit is not the scheduler, which may
+		// still find a placement.
+		why := ""
+		if in.Cluster.Autoscaling {
+			why = "; " + scaleUp(in.Cluster, "the cluster autoscaler should add a node for it")
+		}
+		r.Severity = Warn
+		r.Message = "enough room in total, but not node by node: " + split + note + why
+		r.Fix = "Add a node to that pool, use larger nodes, or lower that workload's requests in your values. A pod that finds no node stays Pending."
 	case peak > 1:
 		// The upgrade fits once rolled out but not while it rolls. The surge
 		// pods start first and keep their room until the pods they replace
@@ -745,7 +806,7 @@ func capacity(in Input) Result {
 		// and the upgrade times out.
 		why := ""
 		if in.Cluster.Autoscaling {
-			why = "; the cluster autoscaler should add a node for the pods that do not fit, which slows the upgrade"
+			why = "; " + scaleUp(in.Cluster, "the cluster autoscaler should add a node for the pods that do not fit, which slows the upgrade")
 		}
 		r.Severity = Warn
 		r.Message = "fits once upgraded, but not while it rolls: " + peakBinding + " (each rolling Deployment's maxSurge)" + note + why +
@@ -836,7 +897,7 @@ func gpu(in Input) (Result, bool) {
 		}
 		return r, true
 	case in.Cluster.Autoscaling || in.IgnoreCapacity:
-		why := "the cluster autoscaler should add GPU nodes for the pods that do not fit"
+		why := scaleUp(in.Cluster, "the cluster autoscaler should add GPU nodes for the pods that do not fit")
 		if !in.Cluster.Autoscaling {
 			why = "--ignore-capacity was given; GPU pods that do not fit stay Pending"
 		}
