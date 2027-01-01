@@ -269,3 +269,53 @@ func TestCapacitySteadyStateShortfallStillFails(t *testing.T) {
 		t.Fatalf("got %s: %s", r.Severity, r.Message)
 	}
 }
+
+func TestCapacityPacksPodsOntoNodes(t *testing.T) {
+	// Three nodes with 10 GiB each. Four 6 GiB pods are 80% of the total and
+	// each fits a node, but a node takes only one of them.
+	nodes := []detect.Node{cnode("w1", 8000, 10*gi, nil), cnode("w2", 8000, 10*gi, nil), cnode("w3", 8000, 10*gi, nil)}
+	g := manifest.PodGroup{Workloads: []string{"Deployment/a", "Deployment/b"}, CPUMilli: 800, Memory: 24 * gi,
+		Pods: []manifest.Pod{
+			{Workload: "Deployment/a", Replicas: 3, CPUMilli: 200, Memory: 6 * gi},
+			{Workload: "Deployment/b", Replicas: 1, CPUMilli: 200, Memory: 6 * gi},
+		}}
+	r := capacity(capIn(nodes, g))
+	if r.Severity != Warn || !strings.Contains(r.Message, "but not node by node: a pod of Deployment/b") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+	// One more node takes it.
+	if r := capacity(capIn(append(nodes, cnode("w4", 8000, 10*gi, nil)), g)); r.Severity != OK {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+	// A shortfall in the total is still the finding, and still fails.
+	nodes[0].Used["other"] = detect.Usage{Memory: 8 * gi}
+	if r := capacity(capIn(nodes, g)); r.Severity != Fail || strings.Contains(r.Message, "node by node") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+}
+
+func TestCapacityPacksByCPUWhenMemoryOrderMisses(t *testing.T) {
+	// Placed by memory, the two small-CPU pods share w1 and leave no node for
+	// the second 3 vCPU pod. Placed by CPU, everything fits.
+	nodes := []detect.Node{cnode("w1", 4000, 10*gi, nil), cnode("w2", 4000, 10*gi, nil)}
+	g := manifest.PodGroup{Workloads: []string{"Deployment/mem", "Deployment/cpu"}, CPUMilli: 6600, Memory: 12 * gi,
+		Pods: []manifest.Pod{
+			{Workload: "Deployment/mem", Replicas: 2, CPUMilli: 600, Memory: 5 * gi},
+			{Workload: "Deployment/cpu", Replicas: 2, CPUMilli: 2700, Memory: gi},
+		}}
+	if r := capacity(capIn(nodes, g)); strings.Contains(r.Message, "node by node") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+}
+
+func TestCapacitySaysWhenTheAutoscalerIsAtItsMaximum(t *testing.T) {
+	in := capIn([]detect.Node{cnode("w1", 4000, 16*gi, nil)}, general(6000, 10*gi))
+	in.Cluster.Autoscaling = true
+	if r := capacity(in); r.Severity != Warn || !strings.Contains(r.Message, "autoscaler should add nodes") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+	in.Cluster.AutoscalerAtMax = true
+	if r := capacity(in); r.Severity != Warn || !strings.Contains(r.Message, "node pool at max") || strings.Contains(r.Message, "should add") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+}
