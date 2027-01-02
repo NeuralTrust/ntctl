@@ -104,6 +104,11 @@ Then `ntctl install`:
    it warns: add a node, or scale the application Deployments to 0 so the data
    stores restart first.
 
+   From the chart version that has `global.datastorePriorityClassName`, the
+   warning also suggests it: with a PriorityClass, the in-cluster PostgreSQL,
+   Redis and ClickHouse can evict lower-priority pods instead of staying
+   Pending. Create the class before you set it.
+
    GPU workers also need GPU slots: the nodes they can run on must advertise
    `nvidia.com/gpu` (the NVIDIA device plugin runs there) and have a free slot
    for every worker pod. With CUDA MPS or time-slicing, a node advertises one

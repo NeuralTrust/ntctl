@@ -197,3 +197,41 @@ data: {k: v}
 		t.Fatalf("Rolled = %v, want %v", got, want)
 	}
 }
+
+func TestAnalyseReadsThePriorityClass(t *testing.T) {
+	objs, err := Parse(`---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: clickhouse}
+spec:
+  template:
+    spec:
+      priorityClassName: datastores
+      containers:
+        - name: c
+          resources: {requests: {cpu: 1, memory: 2Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app}
+spec:
+  template:
+    spec:
+      containers:
+        - name: c
+          resources: {requests: {cpu: 1, memory: 2Gi}}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, g := range Analyse(objs).Groups {
+		for _, p := range g.Pods {
+			got[p.Workload] = p.PriorityClass
+		}
+	}
+	want := map[string]string{"StatefulSet/clickhouse": "datastores", "Deployment/app": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("priority classes:\n got %v\nwant %v", got, want)
+	}
+}

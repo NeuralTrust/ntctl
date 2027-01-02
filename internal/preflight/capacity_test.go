@@ -243,6 +243,66 @@ func TestCapacityCountsTheSurgeOfRollingDeployments(t *testing.T) {
 	}
 }
 
+// storesIn is an upgrade that fits once rolled out but not while it rolls,
+// with the in-cluster data stores and the PriorityClass each pod names.
+func storesIn(postgres, clickhouse string) Input {
+	in := upgradeIn(map[string]bool{"Deployment/app": true, "Deployment/api": true})
+	in.Cluster.NodeList[0].Used["kube-system"] = detect.Usage{Memory: 1 * gi}
+	in.DatastorePriority = true
+	pods := in.Needs.Groups[0].Pods
+	pods[2] = manifest.Pod{Workload: "Deployment/control-plane-postgresql", CPUMilli: 500, Memory: gi / 2, PriorityClass: postgres}
+	in.Needs.Groups[0].Pods = append(pods, manifest.Pod{Workload: "StatefulSet/clickhouse", CPUMilli: 500, Memory: gi / 2, PriorityClass: clickhouse})
+	return in
+}
+
+const prioritySetting = "global.datastorePriorityClassName"
+
+func TestCapacityRecommendsAPriorityClassForTheDataStores(t *testing.T) {
+	r := capacity(storesIn("", ""))
+	if r.Severity != Warn || !strings.Contains(r.Message, "stay Pending") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+	for _, want := range []string{"scale the release's application Deployments to 0", prioritySetting, "create a PriorityClass"} {
+		if !strings.Contains(r.Fix, want) {
+			t.Errorf("fix should say %q: %s", want, r.Fix)
+		}
+	}
+	// One data store without a class is still exposed.
+	if r := capacity(storesIn("datastores", "")); !strings.Contains(r.Fix, prioritySetting) || !strings.Contains(r.Message, "stay Pending") {
+		t.Errorf("one unprotected data store: %s / %s", r.Message, r.Fix)
+	}
+}
+
+func TestCapacityDoesNotRecommendAPriorityClassThatWouldNotHelp(t *testing.T) {
+	// The chart version has no such setting, so Helm would ignore it.
+	in := storesIn("", "")
+	in.DatastorePriority = false
+	if r := capacity(in); r.Severity != Warn || strings.Contains(r.Fix, prioritySetting) {
+		t.Errorf("chart without the setting: %s: %s", r.Severity, r.Fix)
+	}
+	// The data stores run outside the release.
+	in = upgradeIn(map[string]bool{"Deployment/app": true, "Deployment/api": true})
+	in.Cluster.NodeList[0].Used["kube-system"] = detect.Usage{Memory: 1 * gi}
+	in.DatastorePriority = true
+	in.Needs.Groups[0].Pods[2].Workload = "Deployment/firewall"
+	if r := capacity(in); r.Severity != Warn || strings.Contains(r.Fix, prioritySetting) {
+		t.Errorf("managed data stores: %s: %s", r.Severity, r.Fix)
+	}
+}
+
+func TestCapacityKnowsTheDataStoresHaveAPriorityClass(t *testing.T) {
+	r := capacity(storesIn("datastores", "datastores"))
+	if r.Severity != Warn || !strings.Contains(r.Message, "not while it rolls") {
+		t.Fatalf("got %s: %s", r.Severity, r.Message)
+	}
+	if strings.Contains(r.Message, "can stay Pending") || !strings.Contains(r.Message, "can evict pods of a lower priority") {
+		t.Errorf("message: %s", r.Message)
+	}
+	if strings.Contains(r.Fix, prioritySetting) {
+		t.Errorf("fix repeats a setting that is on: %s", r.Fix)
+	}
+}
+
 func TestCapacityIgnoresSurgeOfDeploymentsThatDoNotRoll(t *testing.T) {
 	// Only the StatefulSet changes: no Deployment surges.
 	in := upgradeIn(map[string]bool{"StatefulSet/postgresql": true})

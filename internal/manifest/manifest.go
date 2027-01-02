@@ -214,6 +214,8 @@ type Pod struct {
 	// pods in place, and a DaemonSet's surge is per node, so neither adds a
 	// pod to a pool's total.
 	Surge int64
+	// PriorityClass is the pod's priorityClassName, or "".
+	PriorityClass string
 }
 
 // surge is a workload's Pod.Surge for its replica count.
@@ -448,7 +450,8 @@ func Analyse(objs []Object) Needs {
 				g.CPUMilli += replicas * podCPU
 				g.Memory += replicas * podMem
 				g.GPU += replicas * podGPU
-				g.Pods = append(g.Pods, Pod{Workload: by, Replicas: replicas, CPUMilli: podCPU, Memory: podMem, GPU: podGPU, Surge: surge(o, replicas)})
+				class, _ := dig(pod, "priorityClassName").(string)
+				g.Pods = append(g.Pods, Pod{Workload: by, Replicas: replicas, CPUMilli: podCPU, Memory: podMem, GPU: podGPU, Surge: surge(o, replicas), PriorityClass: class})
 			}
 		}
 	}

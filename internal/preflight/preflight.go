@@ -82,6 +82,10 @@ type Input struct {
 	// needs room for their rolling-update surge. Nil leaves surge out: an
 	// install, or an upgrade whose current manifest could not be read.
 	Rolling map[string]bool
+	// DatastorePriority is set when the chart knows
+	// global.datastorePriorityClassName (values.DatastorePriorityAvailable).
+	// Helm ignores it on older charts, so recommending it there would not help.
+	DatastorePriority bool
 	// DeploymentMode is the effective global.deploymentMode: only a hybrid
 	// data plane dials a control plane outside the cluster.
 	DeploymentMode string
@@ -809,9 +813,18 @@ func capacity(in Input) Result {
 			why = "; " + scaleUp(in.Cluster, "the cluster autoscaler should add a node for the pods that do not fit, which slows the upgrade")
 		}
 		r.Severity = Warn
-		r.Message = "fits once upgraded, but not while it rolls: " + peakBinding + " (each rolling Deployment's maxSurge)" + note + why +
-			"; a data store the upgrade recreates can stay Pending behind the surge pods until the upgrade times out"
+		r.Message = "fits once upgraded, but not while it rolls: " + peakBinding + " (each rolling Deployment's maxSurge)" + note + why
+		stores, exposed := datastorePods(in.Needs)
+		if stores > 0 && exposed == 0 {
+			r.Message += "; the in-cluster data stores have a PriorityClass, so they can evict pods of a lower priority"
+			r.Fix = "Expect some application pods to wait or restart while the upgrade rolls. To avoid that, add a node to that pool before upgrading."
+			return r
+		}
+		r.Message += "; a data store the upgrade recreates can stay Pending behind the surge pods until the upgrade times out"
 		r.Fix = "Make room for the surge before upgrading: add a node to that pool, or scale the release's application Deployments to 0 so the data stores restart first and the upgrade brings the Deployments back."
+		if in.DatastorePriority && exposed > 0 {
+			r.Fix += " Or let the data stores evict lower-priority pods: create a PriorityClass in the cluster first, then set global.datastorePriorityClassName to its name in your values (docs/sizing.md in the chart repository)."
+		}
 	case worst > capacityWarn:
 		r.Severity = Warn
 		r.Message = fmt.Sprintf("tight: %s, above the %.0f%% that leaves room for a rolling upgrade%s", binding, capacityWarn*100, note)
@@ -820,6 +833,27 @@ func capacity(in Input) Result {
 		r.Message = fmt.Sprintf("fits: the tightest is %s%s", binding, note)
 	}
 	return r
+}
+
+// datastores are the chart's in-cluster PostgreSQL, Redis and ClickHouse: the
+// workloads global.datastorePriorityClassName applies to.
+var datastores = []string{"Deployment/control-plane-postgresql", "Deployment/redis", "StatefulSet/clickhouse"}
+
+// datastorePods counts the data stores the release runs in the cluster, and
+// how many of them have no PriorityClass.
+func datastorePods(needs manifest.Needs) (stores, exposed int) {
+	for _, g := range needs.Groups {
+		for _, p := range g.Pods {
+			if !slices.Contains(datastores, p.Workload) {
+				continue
+			}
+			stores++
+			if p.PriorityClass == "" {
+				exposed++
+			}
+		}
+	}
+	return stores, exposed
 }
 
 // gpu checks that the nodes GPU workloads can run on advertise enough
