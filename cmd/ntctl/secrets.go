@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 
@@ -44,7 +45,12 @@ Both render the chart with your values, so the keys follow the products and
 install shape the chart runs. They read what the namespace already holds:
 values in use are kept, values in Secrets earlier chart versions rendered are
 adopted, and only what is missing is generated. print --offline skips the
-cluster and generates everything, for a namespace that does not exist yet.`
+cluster and generates everything, for a namespace that does not exist yet.
+
+With global.preserveExistingSecrets true in your values, the chart renders no
+Secret and runs no generator: every Secret its workloads read is yours. The
+same commands then make all of them, per service, and name the keys only you
+can supply, such as console tokens. Pass those with --secret.`
 
 func runSecrets(ctx context.Context, args []string, out io.Writer) error {
 	sub, rest := subcommand(args)
@@ -53,7 +59,9 @@ func runSecrets(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var o opts
 	var offline bool
+	var given stringList
 	fs := newFlags("secrets "+sub, secretsSummary, out, &o, true)
+	fs.Var(&given, "secret", "with global.preserveExistingSecrets: your own value for a key, as NAME/KEY=VALUE, or NAME/KEY=@file to read it from a file (repeatable)")
 	if sub == "print" {
 		fs.StringVar(&o.output, "output", "yaml", "yaml (Secret manifests) or json ({secret: {key: value}})")
 		fs.BoolVar(&offline, "offline", false, "do not read the cluster: generate every value, for a namespace that does not exist yet")
@@ -64,14 +72,34 @@ func runSecrets(ctx context.Context, args []string, out io.Writer) error {
 	if o.output != "" && o.output != "yaml" && o.output != "json" {
 		return fmt.Errorf("--output must be yaml or json, not %q", o.output)
 	}
+	supplied, err := suppliedSecrets(given, os.ReadFile)
+	if err != nil {
+		return err
+	}
 	var cs kubernetes.Interface
 	if !offline {
-		var err error
 		if cs, err = o.kube.Clientset(); err != nil {
 			return err
 		}
 	}
-	plan, err := o.generatorPlan(ctx, cs)
+	in, err := o.secretsInput(cs)
+	if err != nil {
+		return err
+	}
+	if on := values.Get(in.vals, "global", "preserveExistingSecrets"); on == true || on == "true" {
+		p, err := o.provided(ctx, in, supplied)
+		if err != nil {
+			return err
+		}
+		if sub == "print" {
+			return printProvided(out, p, o.kube.Namespace, o.output)
+		}
+		return createProvided(ctx, out, cs, o.kube.Namespace, p)
+	}
+	if len(supplied) > 0 {
+		return errors.New("--secret is for installs whose Secrets are all yours (global.preserveExistingSecrets: true); elsewhere, set the value in your values file or create the Secret the chart reads it from")
+	}
+	plan, err := o.generatorPlan(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -81,17 +109,23 @@ func runSecrets(ctx context.Context, args []string, out io.Writer) error {
 	return createPlan(ctx, out, cs, o.kube.Namespace, plan)
 }
 
-// generatorPlan renders the chart with the install's values, as a fresh
-// install so the generator renders whatever an upgrade would leave it at,
-// and works out what it would write into the namespace. A release already in
-// the namespace lends its values, under any -f files and flags. cs nil is an
+// secretsInput is what the secrets commands work from: the install's values,
+// the chart, and the namespace's Secrets.
+type secretsInput struct {
+	vals   map[string]any
+	chart  *chart.Loaded
+	lookup generator.Lookup
+}
+
+// secretsInput resolves the values and the chart. A release already in the
+// namespace lends its values, under any -f files and flags. cs nil is an
 // empty namespace.
-func (o *opts) generatorPlan(ctx context.Context, cs kubernetes.Interface) (*generator.Plan, error) {
+func (o *opts) secretsInput(cs kubernetes.Interface) (*secretsInput, error) {
 	vals, err := o.effectiveValues(values.Inputs{})
 	if err != nil {
 		return nil, err
 	}
-	var lookup generator.Lookup
+	in := &secretsInput{vals: vals}
 	if cs != nil {
 		cfg, err := o.kube.Helm(action.ConfigurationSetLogger(helm.Logger()))
 		if err != nil {
@@ -102,9 +136,9 @@ func (o *opts) generatorPlan(ctx context.Context, cs kubernetes.Interface) (*gen
 			return nil, err
 		}
 		if rel != nil {
-			vals = reuse(rel.Config, vals)
+			in.vals = reuse(rel.Config, vals)
 		}
-		lookup = func(ctx context.Context, name string) (*corev1.Secret, error) {
+		in.lookup = func(ctx context.Context, name string) (*corev1.Secret, error) {
 			s, err := cs.CoreV1().Secrets(o.kube.Namespace).Get(ctx, name, metav1.GetOptions{})
 			if apierrors.IsNotFound(err) {
 				return nil, nil
@@ -112,22 +146,58 @@ func (o *opts) generatorPlan(ctx context.Context, cs kubernetes.Interface) (*gen
 			return s, err
 		}
 	}
-	ch, err := chart.Load(o.kube.Settings(), chart.Source{Path: o.chartPath, Version: o.version})
-	if err != nil {
+	in.chart, err = chart.Load(o.kube.Settings(), chart.Source{Path: o.chartPath, Version: o.version})
+	return in, err
+}
+
+// provided renders the chart as the install will run, with no Secret of its
+// own, and as it would render the Secrets itself, and works out every Secret
+// the install reads.
+func (o *opts) provided(ctx context.Context, in *secretsInput, supplied map[string]map[string]string) (*generator.Provided, error) {
+	render := func(generate, platformSecret bool) ([]manifest.Object, error) {
+		global := map[string]any{"autoGenerateSecrets": generate, "preserveExistingSecrets": !generate}
+		if generate {
+			global["secrets"] = map[string]any{"generator": map[string]any{"enabled": false}}
+			if !platformSecret {
+				global["platformSecret"] = map[string]any{"enabled": false}
+			}
+		}
+		return o.secretsRender(ctx, in.chart, reuse(in.vals, map[string]any{"global": global}))
+	}
+	r := generator.Renders{Registry: generator.Registry(in.chart.Template("templates/_helpers.tpl")), Supplied: supplied}
+	var err error
+	if r.Reads, err = render(false, false); err != nil {
 		return nil, err
 	}
+	if r.Generated, err = render(true, false); err != nil {
+		return nil, err
+	}
+	if r.Shared, err = render(true, true); err != nil {
+		return nil, err
+	}
+	return generator.Provide(ctx, r, in.lookup)
+}
+
+func (o *opts) secretsRender(ctx context.Context, ch *chart.Loaded, vals map[string]any) ([]manifest.Object, error) {
 	rendered, err := helm.Render(ctx, ch, vals, helm.RenderOptions{Release: o.release, Namespace: o.kube.Namespace})
 	if err != nil {
 		return nil, fmt.Errorf("the chart does not render with these values: %w", err)
 	}
-	objs, err := manifest.Parse(rendered)
+	return manifest.Parse(rendered)
+}
+
+// generatorPlan renders the chart with the install's values, as a fresh
+// install so the generator renders whatever an upgrade would leave it at,
+// and works out what it would write into the namespace.
+func (o *opts) generatorPlan(ctx context.Context, in *secretsInput) (*generator.Plan, error) {
+	objs, err := o.secretsRender(ctx, in.chart, in.vals)
 	if err != nil {
 		return nil, err
 	}
-	plan, err := generator.Build(ctx, objs, lookup)
+	plan, err := generator.Build(ctx, objs, in.lookup)
 	if errors.Is(err, generator.ErrNoGenerator) {
 		return nil, fmt.Errorf("chart %s runs no secrets generator for these values (a %s install%s), so it renders its Secrets itself and needs none made beforehand",
-			ch.Version, values.DeploymentMode(vals), optedOut(vals))
+			in.chart.Version, values.DeploymentMode(in.vals), optedOut(in.vals))
 	}
 	return plan, err
 }
@@ -142,17 +212,38 @@ func optedOut(vals map[string]any) string {
 // printPlan writes the plan's Secrets with their values. A Secret the
 // operator supplies is left out; what it lacks is said instead.
 func printPlan(out io.Writer, plan *generator.Plan, ns, format string) error {
-	flat := map[string]map[string]string{}
-	var docs []string
+	var shown []generator.Secret
 	var lacking []string
 	for _, s := range plan.Secrets {
-		if s.Owner == generator.External {
-			if len(s.Missing) > 0 {
-				lacking = append(lacking, fmt.Sprintf("%s (yours) lacks %s", s.Name, strings.Join(s.Missing, ", ")))
-			}
-			continue
+		if s.Owner != generator.External {
+			shown = append(shown, s)
+		} else if len(s.Missing) > 0 {
+			lacking = append(lacking, fmt.Sprintf("%s (yours) lacks %s", s.Name, strings.Join(s.Missing, ", ")))
 		}
-		flat[s.Name] = s.Data
+	}
+	if err := writeSecrets(out, shown, ns, format); err != nil {
+		return err
+	}
+	if len(lacking) > 0 {
+		return fmt.Errorf("the generator would stop on Secrets you supply: %s", strings.Join(lacking, "; "))
+	}
+	return nil
+}
+
+// writeSecrets writes Secrets with their values: as manifests, or as
+// {secret: {key: value}} for json.
+func writeSecrets(out io.Writer, list []generator.Secret, ns, format string) error {
+	if format == "json" {
+		flat := map[string]map[string]string{}
+		for _, s := range list {
+			flat[s.Name] = s.Data
+		}
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(flat)
+	}
+	fmt.Fprintln(out, "# Real credentials: keep this output out of version control and logs.")
+	for _, s := range list {
 		b, err := yaml.Marshal(map[string]any{
 			"apiVersion": "v1", "kind": "Secret", "type": string(s.Type),
 			"metadata":   map[string]any{"name": s.Name, "namespace": ns},
@@ -161,22 +252,7 @@ func printPlan(out io.Writer, plan *generator.Plan, ns, format string) error {
 		if err != nil {
 			return fmt.Errorf("encoding %s: %w", s.Name, err)
 		}
-		docs = append(docs, string(b))
-	}
-	if format == "json" {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(flat); err != nil {
-			return err
-		}
-	} else {
-		fmt.Fprintln(out, "# Real credentials: keep this output out of version control and logs.")
-		for _, d := range docs {
-			fmt.Fprintf(out, "---\n%s", d)
-		}
-	}
-	if len(lacking) > 0 {
-		return fmt.Errorf("the generator would stop on Secrets you supply: %s", strings.Join(lacking, "; "))
+		fmt.Fprintf(out, "---\n%s", b)
 	}
 	return nil
 }

@@ -283,6 +283,35 @@ A Secret the External Secrets Operator creates is only checked by the
 generator, never written: it stops, naming the keys missing.
 `print --offline` generates everything without reading the cluster.
 
+#### Installs whose Secrets are all yours
+
+With `global.preserveExistingSecrets: true` the chart renders no Secret and
+runs no generator: every Secret a workload reads must be there before the
+install. The same two commands make them all:
+
+```sh
+ntctl secrets create -f my-values.yaml \
+  --secret onprem-superadmin/ONPREM_SUPERADMIN_EMAIL=admin@example.com \
+  --secret onprem-superadmin/ONPREM_SUPERADMIN_PASSWORD=@admin-password.txt
+ntctl secrets print -f my-values.yaml --output json > secrets.json
+```
+
+They render the chart to find each Secret and key the workloads read, and give
+each the value the chart would have made: passwords, signing keys,
+certificates, connection strings.
+
+- A value in the namespace stands, and what is made next to it follows it: a
+  connection string carries the password in use.
+- Keys only you can supply, such as console tokens, are left out and named in
+  the error at the end. Pass them with `--secret NAME/KEY=VALUE`, or
+  `NAME/KEY=@file` to keep the value out of your shell history.
+- Pull Secrets, CA bundles and other Secrets the install names without a key are
+  listed, not made.
+- A Secret made this way is yours: the chart's generator never takes it over.
+
+The namespace must exist for `create`. Use the values and namespace you install
+with, because certificates are issued for services in it.
+
 ### Signed in to the console
 
 `ntctl login` signs you in to the NeuralTrust console in the browser, where you
