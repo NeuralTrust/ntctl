@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/yaml"
 
 	"github.com/NeuralTrust/ntctl/internal/gatewayapi"
 )
@@ -43,6 +44,10 @@ type Cluster struct {
 	// Autoscaling is true when the cluster runs Cluster Autoscaler or
 	// Karpenter, so pods that do not fit now make it add nodes.
 	Autoscaling bool
+	// AutoscalerAtMax is true when Cluster Autoscaler reports every node
+	// group it manages at its maximum size, so it cannot add a node. It stays
+	// false when that is unknown, or when Karpenter can add nodes too.
+	AutoscalerAtMax bool
 }
 
 // Node is a schedulable node: what it offers, what it repels, and what the
@@ -148,7 +153,8 @@ func Inspect(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface
 	c.Platform = platform(c.HasRoutes, nodes.Items)
 	c.UsageRead = usage(ctx, cs, c.NodeList)
 	// Cluster Autoscaler, managed or not, publishes its state here.
-	if _, err := cs.CoreV1().ConfigMaps("kube-system").Get(ctx, "cluster-autoscaler-status", metav1.GetOptions{}); err == nil {
+	if cm, err := cs.CoreV1().ConfigMaps("kube-system").Get(ctx, "cluster-autoscaler-status", metav1.GetOptions{}); err == nil {
+		c.AutoscalerAtMax = !c.Autoscaling && atMax(cm.Data["status"])
 		c.Autoscaling = true
 	}
 
@@ -176,6 +182,29 @@ func Inspect(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface
 	sort.Strings(c.IngressClasses)
 	sort.Strings(c.StorageClasses)
 	return c, nil
+}
+
+// atMax reports whether Cluster Autoscaler's status lists node groups and all
+// of them are at their maximum size. The status is YAML since version 1.30;
+// the plain text of older versions reads as unknown.
+func atMax(status string) bool {
+	var s struct {
+		NodeGroups []struct {
+			Health struct {
+				Target int `json:"cloudProviderTarget"`
+				Max    int `json:"maxSize"`
+			} `json:"health"`
+		} `json:"nodeGroups"`
+	}
+	if err := yaml.Unmarshal([]byte(status), &s); err != nil {
+		return false
+	}
+	for _, g := range s.NodeGroups {
+		if g.Health.Target < g.Health.Max {
+			return false
+		}
+	}
+	return len(s.NodeGroups) > 0
 }
 
 // NamespaceLabels returns a namespace's labels, the ones a Gateway listener's
