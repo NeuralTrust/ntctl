@@ -790,6 +790,21 @@ Secret the password came from and the workloads that use it:
 | `database` | The login works, but the database does not exist or the user may not use it |
 | `server` | The server answers with something else, such as an error or a protocol it does not speak |
 
+### Image registry
+
+The pod pulls ntctl's image as the platform's own images are pulled: from
+`global.imageRegistry` when it is set, with the Secrets in
+`global.imagePullSecrets`, or with the nodes' own identity when that is `none`.
+When the registry refuses, ntctl prints `NT-PF-016` with the registry's answer,
+and continues. It is a warning because some registries give the same answer for
+an image they do not have, such as a mirror without ntctl's. An image that is
+not there, or a registry the nodes cannot reach, is reported as the reason the
+checks above did not run.
+
+No `NT-PF-016` does not prove the access: a node that already has the image
+pulls nothing, and nothing is pulled when there is no address or datastore to
+check or with `--egress-probe-image`.
+
 ### When the check runs
 
 `ntctl install` runs the check after it creates the namespace and Secrets,

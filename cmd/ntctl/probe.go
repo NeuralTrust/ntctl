@@ -41,7 +41,8 @@ func (e *egressFlags) register(fs *flag.FlagSet) {
 // egressCheck runs the in-cluster probe for a release with these values and
 // rendered objects: the endpoints it dials outside the cluster (NT-PF-013)
 // and the PostgreSQL, Redis and ClickHouse it connects to that it does not run itself
-// (NT-PF-014), from one pod. It returns a result for each it checked, none,
+// (NT-PF-014), from one pod. When the registry refuses to give the cluster the
+// pod's image, it says so (NT-PF-016). It returns a result for each it checked, none,
 // having said why when it matters, when there is nothing to probe, the probe
 // is off, there is no image for this build (a development build), or the
 // namespace lacks what the pod needs (before install creates it).
@@ -90,6 +91,14 @@ func (e egressFlags) egressCheck(ctx context.Context, out io.Writer, cs kubernet
 		}
 	}
 	var results []preflight.Result
+	// An image given with --egress-probe-image may come from a registry the
+	// platform does not use.
+	if e.image == "" {
+		if r, refused := preflight.Registry(spec, runErr); refused {
+			results = append(results, r)
+			runErr = probe.ErrPullDenied
+		}
+	}
 	if len(spec.Addrs) > 0 {
 		results = append(results, preflight.Egress(endpoints, needs.SupportEgress, needs.EmailEgress(), runErr))
 	}

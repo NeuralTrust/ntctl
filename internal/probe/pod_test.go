@@ -81,6 +81,41 @@ func TestRunPullFailure(t *testing.T) {
 	assertDeleted(t, cs)
 }
 
+// The messages are what containerd, CRI-O and the registries return.
+func TestRunPullFailureKind(t *testing.T) {
+	for _, c := range []struct {
+		name, reason, message string
+		want                  error
+	}{
+		{"artifact registry, revoked key", "ErrImagePull", `failed to pull and unpack image "r/ntctl:v1.0.0": failed to resolve reference "r/ntctl:v1.0.0": failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://r/v2/token: 401 Unauthorized`, ErrPullDenied},
+		{"artifact registry, no grant", "ErrImagePull", `failed to authorize: failed to fetch anonymous token: unexpected status: 403 Forbidden`, ErrPullDenied},
+		{"ecr, no credentials", "ErrImagePull", `pull access denied, repository does not exist or may require authorization: authorization failed: no basic auth credentials`, ErrPullDenied},
+		{"cri-o", "ErrImagePull", `reading manifest v1.0.0 in r/ntctl: unauthorized: authentication required`, ErrPullDenied},
+		{"back-off that repeats the cause", "ImagePullBackOff", `Back-off pulling image "r/ntctl:v1.0.0": ErrImagePull: denied: Permission "artifactregistry.repositories.downloadArtifacts" denied on resource`, ErrPullDenied},
+		{"tag not mirrored", "ErrImagePull", `failed to resolve reference "r/ntctl:v1.0.0": r/ntctl:v1.0.0: not found`, ErrImageMissing},
+		{"cri-o, tag not mirrored", "ErrImagePull", `reading manifest v1.0.0 in r/ntctl: manifest unknown`, ErrImageMissing},
+		{"no route to the registry", "ErrImagePull", `dial tcp 192.0.2.1:443: i/o timeout`, nil},
+		{"dns", "ErrImagePull", `dial tcp: lookup r.example.com on 192.0.2.53:53: no such host`, nil},
+		{"back-off without a cause", "ImagePullBackOff", `Back-off pulling image "r/denied/ntctl:v1.0.0"`, nil},
+		{"invalid name", "InvalidImageName", `couldn't parse image name`, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cs := fakeCluster(t, corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: c.reason, Message: c.message}},
+			}}})
+			_, err := Run(context.Background(), cs, "nt", spec(), 10*time.Second)
+			if !errors.Is(err, ErrNoImage) || !strings.Contains(err.Error(), c.message) {
+				t.Fatalf("got %v", err)
+			}
+			for _, kind := range []error{ErrPullDenied, ErrImageMissing} {
+				if got := errors.Is(err, kind); got != (kind == c.want) {
+					t.Errorf("errors.Is(%q) = %v", kind, got)
+				}
+			}
+		})
+	}
+}
+
 func TestRunNeverScheduled(t *testing.T) {
 	cs := fakeCluster(t, corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
 		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes are available",
