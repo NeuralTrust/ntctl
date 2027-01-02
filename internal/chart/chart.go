@@ -86,6 +86,21 @@ func (l *Loaded) Defaults() map[string]any {
 	return acc.Values()
 }
 
+// Template returns one of the chart's own templates as it is written, or ""
+// when the chart has none by that name.
+func (l *Loaded) Template(name string) string {
+	acc, err := helmchart.NewAccessor(l.Chart)
+	if err != nil {
+		return ""
+	}
+	for _, f := range acc.Templates() {
+		if f.Name == name {
+			return string(f.Data)
+		}
+	}
+	return ""
+}
+
 // Latest returns the newest published chart version in the supported range.
 func Latest(settings *cli.EnvSettings) (string, error) {
 	rc, err := RegistryClient(settings)
