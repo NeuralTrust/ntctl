@@ -82,6 +82,10 @@ type Input struct {
 	// needs room for their rolling-update surge. Nil leaves surge out: an
 	// install, or an upgrade whose current manifest could not be read.
 	Rolling map[string]bool
+	// DatastorePriority is set when the chart knows
+	// global.datastorePriorityClassName (values.DatastorePriorityAvailable).
+	// Helm ignores it on older charts, so recommending it there would not help.
+	DatastorePriority bool
 	// DeploymentMode is the effective global.deploymentMode: only a hybrid
 	// data plane dials a control plane outside the cluster.
 	DeploymentMode string
@@ -556,6 +560,52 @@ func unfit(pods []manifest.Pod, nodes []detect.Usage) (manifest.Pod, bool) {
 	return worst, found
 }
 
+// unpacked places every pod, all replicas included, on the first node with
+// room for it, largest first, and returns the first pod left without a node.
+// First-fit can miss a placement that exists, so it goes by memory and then by
+// CPU, and reports a pod only when both orders leave one out.
+func unpacked(pods []manifest.Pod, nodes []detect.Usage) (manifest.Pod, bool) {
+	var left manifest.Pod
+	for _, size := range []func(manifest.Pod) int64{
+		func(p manifest.Pod) int64 { return p.CPUMilli },
+		func(p manifest.Pod) int64 { return p.Memory },
+	} {
+		pod, ok := firstFit(pods, nodes, size)
+		if !ok {
+			return manifest.Pod{}, false
+		}
+		left = pod
+	}
+	return left, true
+}
+
+func firstFit(pods []manifest.Pod, nodes []detect.Usage, size func(manifest.Pod) int64) (manifest.Pod, bool) {
+	pods, free := slices.Clone(pods), slices.Clone(nodes)
+	sort.SliceStable(pods, func(i, j int) bool { return size(pods[i]) > size(pods[j]) })
+	for _, pod := range pods {
+		for range pod.Replicas {
+			i := slices.IndexFunc(free, func(n detect.Usage) bool {
+				return pod.CPUMilli <= n.CPUMilli && pod.Memory <= n.Memory
+			})
+			if i < 0 {
+				return pod, true
+			}
+			free[i].CPUMilli -= pod.CPUMilli
+			free[i].Memory -= pod.Memory
+		}
+	}
+	return manifest.Pod{}, false
+}
+
+// scaleUp is what to expect of the cluster autoscaler for pods that do not
+// fit: expected, unless it has no node left to add.
+func scaleUp(c *detect.Cluster, expected string) string {
+	if c.AutoscalerAtMax {
+		return "node pool at max: every node pool the cluster autoscaler manages is at its maximum size, so it cannot add a node and pods that do not fit stay Pending"
+	}
+	return expected
+}
+
 // nodeShapes lists the distinct node sizes, largest first, at most three.
 func nodeShapes(nodes []detect.Usage) string {
 	sorted := slices.Clone(nodes)
@@ -673,6 +723,8 @@ func capacity(in Input) Result {
 	// peak is the tightest pool while the upgrade rolls: its requests plus the
 	// surge pods, which hold their room until the old pods they replace stop.
 	peak, peakBinding := 0.0, ""
+	// split is set when a pool has enough room in total, but not node by node.
+	split := ""
 	for _, key := range order {
 		p := pools[key]
 		cpu, mem := ratio(p.need.CPUMilli, p.room.CPUMilli), ratio(p.need.Memory, p.room.Memory)
@@ -713,6 +765,9 @@ func capacity(in Input) Result {
 			worst = 1.01
 			binding = fmt.Sprintf("a pod of %s (%.1f vCPU, %.1f GiB) fits no node's free room (free: %s)",
 				pod.Workload, cores(pod.CPUMilli), gib(pod.Memory), nodeShapes(p.free))
+		} else if pod, ok := unpacked(p.pods, p.free); ok && split == "" {
+			split = fmt.Sprintf("a pod of %s (%.1f vCPU, %.1f GiB) has no node left once the larger pods are placed (free before the release: %s)",
+				pod.Workload, cores(pod.CPUMilli), gib(pod.Memory), nodeShapes(p.free))
 		}
 	}
 
@@ -726,7 +781,7 @@ func capacity(in Input) Result {
 	}
 	switch {
 	case worst > 1 && (in.Cluster.Autoscaling || in.IgnoreCapacity):
-		why := "the cluster autoscaler should add nodes for the pods that do not fit"
+		why := scaleUp(in.Cluster, "the cluster autoscaler should add nodes for the pods that do not fit")
 		if !in.Cluster.Autoscaling {
 			why = "--ignore-capacity was given; pods that do not fit stay Pending"
 		}
@@ -737,6 +792,16 @@ func capacity(in Input) Result {
 		r.Severity = Fail
 		r.Message = "not enough room: " + binding + note
 		r.Fix = "Add nodes to that pool, or disable products you do not use with --products. Pods that do not fit stay Pending. On a test cluster, --ignore-capacity installs anyway."
+	case split != "":
+		// A warning, not a failure: first-fit is not the scheduler, which may
+		// still find a placement.
+		why := ""
+		if in.Cluster.Autoscaling {
+			why = "; " + scaleUp(in.Cluster, "the cluster autoscaler should add a node for it")
+		}
+		r.Severity = Warn
+		r.Message = "enough room in total, but not node by node: " + split + note + why
+		r.Fix = "Add a node to that pool, use larger nodes, or lower that workload's requests in your values. A pod that finds no node stays Pending."
 	case peak > 1:
 		// The upgrade fits once rolled out but not while it rolls. The surge
 		// pods start first and keep their room until the pods they replace
@@ -745,12 +810,21 @@ func capacity(in Input) Result {
 		// and the upgrade times out.
 		why := ""
 		if in.Cluster.Autoscaling {
-			why = "; the cluster autoscaler should add a node for the pods that do not fit, which slows the upgrade"
+			why = "; " + scaleUp(in.Cluster, "the cluster autoscaler should add a node for the pods that do not fit, which slows the upgrade")
 		}
 		r.Severity = Warn
-		r.Message = "fits once upgraded, but not while it rolls: " + peakBinding + " (each rolling Deployment's maxSurge)" + note + why +
-			"; a data store the upgrade recreates can stay Pending behind the surge pods until the upgrade times out"
+		r.Message = "fits once upgraded, but not while it rolls: " + peakBinding + " (each rolling Deployment's maxSurge)" + note + why
+		stores, exposed := datastorePods(in.Needs)
+		if stores > 0 && exposed == 0 {
+			r.Message += "; the in-cluster data stores have a PriorityClass, so they can evict pods of a lower priority"
+			r.Fix = "Expect some application pods to wait or restart while the upgrade rolls. To avoid that, add a node to that pool before upgrading."
+			return r
+		}
+		r.Message += "; a data store the upgrade recreates can stay Pending behind the surge pods until the upgrade times out"
 		r.Fix = "Make room for the surge before upgrading: add a node to that pool, or scale the release's application Deployments to 0 so the data stores restart first and the upgrade brings the Deployments back."
+		if in.DatastorePriority && exposed > 0 {
+			r.Fix += " Or let the data stores evict lower-priority pods: create a PriorityClass in the cluster first, then set global.datastorePriorityClassName to its name in your values (docs/sizing.md in the chart repository)."
+		}
 	case worst > capacityWarn:
 		r.Severity = Warn
 		r.Message = fmt.Sprintf("tight: %s, above the %.0f%% that leaves room for a rolling upgrade%s", binding, capacityWarn*100, note)
@@ -759,6 +833,27 @@ func capacity(in Input) Result {
 		r.Message = fmt.Sprintf("fits: the tightest is %s%s", binding, note)
 	}
 	return r
+}
+
+// datastores are the chart's in-cluster PostgreSQL, Redis and ClickHouse: the
+// workloads global.datastorePriorityClassName applies to.
+var datastores = []string{"Deployment/control-plane-postgresql", "Deployment/redis", "StatefulSet/clickhouse"}
+
+// datastorePods counts the data stores the release runs in the cluster, and
+// how many of them have no PriorityClass.
+func datastorePods(needs manifest.Needs) (stores, exposed int) {
+	for _, g := range needs.Groups {
+		for _, p := range g.Pods {
+			if !slices.Contains(datastores, p.Workload) {
+				continue
+			}
+			stores++
+			if p.PriorityClass == "" {
+				exposed++
+			}
+		}
+	}
+	return stores, exposed
 }
 
 // gpu checks that the nodes GPU workloads can run on advertise enough
@@ -836,7 +931,7 @@ func gpu(in Input) (Result, bool) {
 		}
 		return r, true
 	case in.Cluster.Autoscaling || in.IgnoreCapacity:
-		why := "the cluster autoscaler should add GPU nodes for the pods that do not fit"
+		why := scaleUp(in.Cluster, "the cluster autoscaler should add GPU nodes for the pods that do not fit")
 		if !in.Cluster.Autoscaling {
 			why = "--ignore-capacity was given; GPU pods that do not fit stay Pending"
 		}

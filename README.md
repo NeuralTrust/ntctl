@@ -7,6 +7,15 @@ It installs the same [`neuraltrust-platform`](https://github.com/NeuralTrust/neu
 chart you would install with Helm, from the same values. You can switch between
 `ntctl` and plain `helm` at any time.
 
+This README covers the quick start and development. The customer reference is
+the documentation site:
+
+- [ntctl CLI](https://docs.neuraltrust.ai/neuraltrust/deployment/ntctl): commands, flags, environment variables and exit codes
+- Install guides: [hybrid](https://docs.neuraltrust.ai/neuraltrust/deployment/hybrid), [external](https://docs.neuraltrust.ai/neuraltrust/deployment/external) and [central (`saas`)](https://docs.neuraltrust.ai/neuraltrust/deployment/central)
+- [Upgrades](https://docs.neuraltrust.ai/neuraltrust/deployment/upgrades)
+- [Validation](https://docs.neuraltrust.ai/neuraltrust/deployment/validation#preflight): the preflight checks and their `NT-PF` codes
+- [Troubleshooting](https://docs.neuraltrust.ai/neuraltrust/deployment/troubleshooting#start-with-ntctl-doctor): the `NT-DR` codes of `ntctl doctor`
+
 ## Install
 
 ```sh
@@ -83,12 +92,22 @@ Then `ntctl install`:
    running there request. Above 85% of the free capacity it warns, because a
    rolling upgrade needs room for an extra pod; above 100% it stops. A cluster
    with Cluster Autoscaler or Karpenter only gets a warning, since it adds
-   nodes when pods are pending.
+   nodes when pods are pending. When Cluster Autoscaler reports every node pool
+   at its maximum size, the warning says so, because no node will come.
+
+   Room in total is not enough: each pod needs one node with room for its CPU
+   and memory together. ntctl places every replica on the nodes, largest first,
+   and warns when one is left without a node.
 
    An upgrade also counts the extra pods its rolling updates start before the
    old ones stop. When the release fits once upgraded but not while it rolls,
    it warns: add a node, or scale the application Deployments to 0 so the data
    stores restart first.
+
+   From the chart version that has `global.datastorePriorityClassName`, the
+   warning also suggests it: with a PriorityClass, the in-cluster PostgreSQL,
+   Redis and ClickHouse can evict lower-priority pods instead of staying
+   Pending. Create the class before you set it.
 
    GPU workers also need GPU slots: the nodes they can run on must advertise
    `nvidia.com/gpu` (the NVIDIA device plugin runs there) and have a free slot
@@ -814,27 +833,11 @@ ntctl doctor
 `doctor` works on any install, including one made with plain `helm`. It checks
 the release against the cluster: storage, ingress, and every Secret the deployed
 manifest reads. Then it looks at what is failing at runtime, and gives a code
-and a fix for each finding:
-
-| Code | Finding |
-|---|---|
-| `NT-DR-001` | The release failed, or an install or upgrade was interrupted. When ntctl or Helm was stopped mid-change (Ctrl+C, a closed terminal, a cancelled CI job), it says so and gives `ntctl upgrade` to finish, or `ntctl rollback` to return to the last working revision |
-| `NT-DR-010` | Images do not pull, grouped by cause: credentials refused, image or tag missing, registry unreachable |
-| `NT-DR-011` | A container cannot start because a Secret or ConfigMap is missing; for one the secrets generator writes, it says why the generator did not run |
-| `NT-DR-012` | A container keeps crashing; its last log lines are shown, or, when it wrote none, its exit code and reason. A crash that `NT-DR-014` already explains is not reported twice |
-| `NT-DR-013` | Pods cannot be scheduled, with the scheduler's reason |
-| `NT-DR-014` | A container was killed for exceeding its memory limit |
-| `NT-DR-015` | A container runs but never becomes ready; the probe's failures and the container's last errors are shown, with a fix for causes it recognises (a config-sync token from another control plane, refused database or Redis credentials, with the Secret that holds them, an untrusted certificate). A refused config-sync token is either wrong or from another control plane; the fix covers both |
-| `NT-DR-016` | A Job, ReplicaSet, StatefulSet or DaemonSet cannot create its pods because admission refuses them: an OpenShift SecurityContextConstraint (with the service account and the `oc adm policy` command that unblocks it) or the namespace's Pod Security level |
-| `NT-DR-020` | A volume is not bound |
-| `NT-DR-021` | A Job failed, such as a database bootstrap hook; its last log lines are shown |
-| `NT-DR-022` | Ingresses have no address yet |
-| `NT-DR-023` | HTTPRoutes are not accepted by their Gateway, with the controller's reason |
-| `NT-DR-024` | Information: Secrets earlier chart versions left that nothing reads any more, with the command that deletes them. Upgrades keep them on purpose; deleting them is optional |
-| `NT-DR-025` | `platform-secrets` is rendered by the chart and applied by Argo CD (or another tool that renders without reading the cluster), so every hard refresh generates new signing and encryption keys. It gives the fix for the install's shape and points at the recovery steps |
-| `NT-DR-026` | OpenShift Routes are not admitted by a router, with the router's reason |
-| `NT-DR-027` | A running container's log shows PostgreSQL or Redis refusing its login (some services only warn and carry on without that store), with the Secret that holds the password |
-| `NT-PF-*` | The preflight checks, against what is deployed. `NT-PF-009` warns about LoadBalancer Services that get a public address on AWS, Azure or GCP, `NT-PF-011` about a console admin password set in the values, which Helm keeps in the release history, `NT-PF-012` checks that GPU workers' nodes advertise enough `nvidia.com/gpu` slots, `NT-PF-013` is the [egress check](#egress-check), and `NT-PF-014` its [datastore check](#datastores) |
+and a fix for each finding. The documentation lists the
+[`NT-DR` codes](https://docs.neuraltrust.ai/neuraltrust/deployment/troubleshooting#start-with-ntctl-doctor)
+and the
+[`NT-PF` codes](https://docs.neuraltrust.ai/neuraltrust/deployment/validation#preflight)
+of the preflight checks.
 
 Set `NTCTL_DEBUG=1` on any command to print Helm's own log to standard error.
 

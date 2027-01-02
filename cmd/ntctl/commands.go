@@ -435,6 +435,7 @@ func (o *opts) prepare(ctx context.Context, mode preflight.Mode, willCreate map[
 		IngressProvider: provider, NamespaceLabels: nsLabels, IgnoreCapacity: o.ignoreCapacity, Rolling: rolling,
 		DeploymentMode: values.DeploymentMode(renderVals), Resolve: net.DefaultResolver.LookupHost,
 		InlineAdminPassword: values.InlineAdminPassword(renderVals),
+		DatastorePriority:   values.DatastorePriorityAvailable(ch.Defaults()),
 		Secrets: func(ctx context.Context, name string) ([]string, bool, error) {
 			return secrets.Keys(ctx, cs, o.kube.Namespace, name)
 		},
