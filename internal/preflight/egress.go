@@ -103,6 +103,9 @@ func Egress(rs []probe.Result, support, email []string, err error) Result {
 // egressNotRun is the fix when the probe pod could not run, which says
 // nothing about the network.
 func egressNotRun(err error) string {
+	if errors.Is(err, probe.ErrPullDenied) {
+		return "Give the cluster access to the registry, then check again; --egress-probe=false skips the check."
+	}
 	if errors.Is(err, probe.ErrNoImage) {
 		return "Mirror ntctl's image to global.imageRegistry as ntctl:v<version>, or pass --egress-probe-image with an image the cluster can pull; --egress-probe=false skips the check."
 	}

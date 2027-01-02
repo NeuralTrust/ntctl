@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -45,6 +46,15 @@ type PodSpec struct {
 // checked.
 var ErrNoImage = errors.New("the probe image could not be pulled")
 
+// The two causes of ErrNoImage that a pull failure's message tells apart.
+var (
+	// ErrPullDenied means the registry refused the credentials the pod pulls
+	// with. Some registries answer the same when the image is not there.
+	ErrPullDenied = fmt.Errorf("%w: the registry refused the cluster's credentials", ErrNoImage)
+	// ErrImageMissing means the registry has no such image.
+	ErrImageMissing = fmt.Errorf("%w: the registry does not have it", ErrNoImage)
+)
+
 // Run creates the probe pod in ns, waits for it to finish within timeout,
 // reads its report and deletes it, whatever happened.
 func Run(ctx context.Context, cs kubernetes.Interface, ns string, spec PodSpec, timeout time.Duration) ([]Result, error) {
@@ -70,7 +80,7 @@ func Run(ctx context.Context, cs kubernetes.Interface, ns string, spec PodSpec, 
 			return nil, fmt.Errorf("reading the probe pod: %w", err)
 		}
 		if why, bad := pullFailure(p); bad {
-			return nil, fmt.Errorf("%w: %s: %s", ErrNoImage, spec.Image, why)
+			return nil, fmt.Errorf("%w: %s: %s", pullError(why), spec.Image, why)
 		}
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			raw, err := cs.CoreV1().Pods(ns).GetLogs(pod.Name, &corev1.PodLogOptions{Container: "probe"}).DoRaw(ctx)
@@ -116,6 +126,26 @@ func pullFailure(p *corev1.Pod) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+var (
+	quoted      = regexp.MustCompile(`"[^"]*"`)
+	pullDenied  = regexp.MustCompile(`(?i)\b(401|403|unauthorized|forbidden|denied|authentication required|no basic auth credentials)\b`)
+	pullMissing = regexp.MustCompile(`(?i)\b(404|not found|manifest unknown|name unknown)\b`)
+)
+
+// pullError reads the cause out of a pull failure's message, which is the
+// container runtime's text around the registry's answer. Quoted parts are
+// left out: they are image names and URLs.
+func pullError(why string) error {
+	why = quoted.ReplaceAllString(why, "")
+	switch {
+	case pullDenied.MatchString(why):
+		return ErrPullDenied
+	case pullMissing.MatchString(why):
+		return ErrImageMissing
+	}
+	return ErrNoImage
 }
 
 func lastLine(s string) string {
